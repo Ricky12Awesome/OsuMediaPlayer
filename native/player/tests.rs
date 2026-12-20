@@ -1,0 +1,144 @@
+use super::*;
+use std::{
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
+
+fn fixture(kind: &str) -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/environment");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
+    crate::model::media_path(&root, manifest["songs"][0][kind]["hash"].as_str().unwrap()).unwrap()
+}
+
+fn wait(player: &mut Player, mut predicate: impl FnMut(&mut Player, Snapshot) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let snapshot = player.tick();
+        assert!(snapshot.error.is_none(), "{snapshot:?}");
+        if predicate(player, snapshot) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("Timeout: {:?}", player.tick());
+}
+
+#[test]
+#[ignore = "requires the generated tests/environment fixture and libmpv2"]
+fn muted_fixture_playback() {
+    let audio = fixture("audio");
+    let video = fixture("video");
+    let mut player = Player::new(true).unwrap();
+    player.load(&audio, Some(&video), 0.5, 0.0).unwrap();
+    let initial = player.tick();
+    assert!(!initial.paused);
+    assert!(!player.video_visible());
+    wait(&mut player, |player, snapshot| {
+        let image = player.frame(96, 64);
+        if let Some(image) = image {
+            let bytes = image.as_bytes(0).unwrap();
+            assert_eq!(bytes.len(), 96 * 64 * 4);
+            assert!(bytes.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
+            assert!(
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|pixel| pixel[..3] != [0, 0, 0])
+            );
+            assert!(snapshot.position >= 0.5);
+            assert!(player.video_visible());
+            return true;
+        }
+        false
+    });
+    player.set_paused(true);
+    player.seek(3.0);
+    wait(&mut player, |player, snapshot| {
+        if (snapshot.position - 3.0).abs() > 0.05 {
+            return false;
+        }
+        assert!(snapshot.paused);
+        let wave = player.waveform();
+        let spectrum = player.spectrum();
+        wave.len() == 2048
+            && wave.iter().any(|sample| sample.abs() > 0.01)
+            && spectrum.len() == 1024
+            && spectrum.iter().all(|&bin| (0.0..=1.0).contains(&bin))
+            // The fixture contains a 0.14-amplitude 220 Hz sine. At 44.1 kHz this peaks in bin 10.
+            && (0.08..0.17).contains(&spectrum[10])
+    });
+    wait(&mut player, |player, _| {
+        let (bins, samples) = player.signals(8192);
+        samples.len() == 8192 && bins.len() == 4096 && (0.08..0.17).contains(&bins[41])
+    });
+    player.load(&audio, Some(&video), -2.0, 0.0).unwrap();
+    wait(&mut player, |player, _| player.frame(96, 64).is_some());
+    player.set_speed(2.0, false);
+    player.set_volume(0.5);
+    player.seek(9.5);
+    wait(&mut player, |player, snapshot| {
+        let _ = player.frame(96, 64);
+        if snapshot.ended {
+            assert!(snapshot.paused);
+            assert!(!player.video_visible());
+        }
+        snapshot.ended
+    });
+    assert!(!player.tick().ended);
+    player.seek(1.0);
+    wait(&mut player, |player, snapshot| {
+        let image = player.frame(96, 64);
+        assert!(snapshot.paused);
+        assert!(!snapshot.ended);
+        (snapshot.position - 1.0).abs() < 0.05 && image.is_some()
+    });
+    player.stop();
+    assert!(player.tick().paused);
+    assert!(player.frame(96, 64).is_none());
+}
+
+#[test]
+#[ignore = "requires the generated tests/environment fixture and libmpv2"]
+fn switch_original_video_containers_without_restarting_audio() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/environment");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
+    let mut player = Player::new(true).unwrap();
+    player
+        .load_paused(&fixture("audio"), None, 0., 1., true)
+        .unwrap();
+    wait(&mut player, |_, state| state.duration > 1. && state.paused);
+    for extension in [".mp4", ".avi", ".flv"] {
+        let video = manifest["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|song| {
+                let video = &song["video"];
+                video["filename"]
+                    .as_str()?
+                    .ends_with(extension)
+                    .then_some(video)
+            })
+            .unwrap();
+        let path = crate::model::media_path(&root, video["hash"].as_str().unwrap()).unwrap();
+        let metadata = probe::read(&path, true).unwrap();
+        assert!(
+            metadata.resolution.is_some()
+                && metadata.duration.is_some()
+                && metadata.codec.is_some()
+        );
+        player.set_video(Some(&path), 0.);
+        wait(&mut player, |player, state| {
+            assert!(state.paused && (state.position - 1.).abs() < 0.05);
+            player.frame(160, 90).is_some()
+        });
+        player.set_video(None, 0.);
+        assert!(player.loaded);
+        assert!(!player.video_visible());
+        assert!(player.frame(160, 90).is_none());
+    }
+}

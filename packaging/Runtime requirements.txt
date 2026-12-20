@@ -1,0 +1,17 @@
+## Runtime requirements
+
+OsuMediaPlayer uses the system's libmpv client API version 2 for playback.
+
+- Linux x64: Install your distribution's libmpv.so.2 and Vulkan driver.
+  On Ubuntu 24.04, install libmpv2, libvulkan1 and the driver for your GPU
+  (mesa-vulkan-drivers for Mesa). The binary uses the Ubuntu 24.04 userspace
+  baseline. If FUSE is unavailable, run the AppImage with --appimage-extract-and-run.
+- Windows x64: Obtain a 64-bit libmpv development archive from the Windows
+  builds linked at https://mpv.io/installation/. Place libmpv-2.dll (or mpv-2.dll)
+  and any DLLs it requires beside osu-media-player.exe. The installer defaults
+  to %LOCALAPPDATA%\Programs\OsuMediaPlayer. The Microsoft Visual C++ x64
+  Redistributable is also required if Windows lacks the MSVC runtime.
+- macOS: Choose the DMG for your CPU and install mpv with Homebrew
+  (`brew install mpv`) of the same architecture. The app looks in the standard
+  Homebrew prefix for libmpv.2.dylib. The app is ad hoc signed and macOS may
+  require manual approval in Privacy & Security before it can run.

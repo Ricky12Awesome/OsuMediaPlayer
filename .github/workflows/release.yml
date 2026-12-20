@@ -17,7 +17,7 @@ concurrency:
 jobs:
   test:
     name: Test with generated media
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Check out source
@@ -32,23 +32,30 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install browser and media tools
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install native build and test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg xvfb xauth
-          npx playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config zlib1g-dev libfontconfig-dev \
+            libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libdbus-1-dev
+          sudo apt-get install -y ffmpeg mpv libmpv2 libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
 
-      - name: Run unit and media tests
-        run: npm test
+      - name: Generate the synthetic media fixture
+        run: npm run test:environment
 
-      - name: Run offscreen Electron tests
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e
-
-      - name: Run worker tests
-        run: npm run test:streaming
-
-      - name: Run visualizer tests
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:visualizer
+      - name: Run native tests with software Vulkan
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: ${{ runner.temp }}
+        run: |
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -f "${icds[0]}"
+          export VK_DRIVER_FILES="${icds[0]}"
+          cargo test --locked -- --include-ignored --test-threads=1
 
   prepare:
     name: Prepare release tag
@@ -127,13 +134,16 @@ jobs:
       matrix:
         include:
           - platform: Linux
-            os: ubuntu-latest
+            os: ubuntu-24.04
             artifact_glob: release/*.AppImage
           - platform: Windows
-            os: windows-latest
+            os: windows-2025
             artifact_glob: release/*.exe
-          - platform: macOS
-            os: macos-latest
+          - platform: macOS-x64
+            os: macos-15-intel
+            artifact_glob: release/*.dmg
+          - platform: macOS-arm64
+            os: macos-15
             artifact_glob: release/*.dmg
     runs-on: ${{ matrix.os }}
 
@@ -147,17 +157,41 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Clean package output
-        shell: bash
-        run: rm -rf release
+      - name: Install Linux build and packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config zlib1g-dev libfontconfig-dev \
+            libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libdbus-1-dev
+          tool="$RUNNER_TEMP/appimagetool"
+          curl --fail --location --retry 3 -o "$tool" \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $tool" | sha256sum --check
+          chmod +x "$tool"
+          echo "APPIMAGETOOL=$tool" >> "$GITHUB_ENV"
+
+      - name: Install NSIS
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nsis --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "MAKENSIS=${env:ProgramFiles(x86)}\NSIS\makensis.exe" >> $env:GITHUB_ENV
 
       - name: Build distributable
-        run: npm run package -- --publish never
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: npm run package
+
+      - name: Check the AppImage command-line entry point
+        if: runner.os == 'Linux'
+        run: APPIMAGE_EXTRACT_AND_RUN=1 ./release/OsuMediaPlayer-linux-x64.AppImage --mute --help
 
       - name: Upload distributable
         uses: actions/upload-artifact@v4
@@ -176,6 +210,12 @@ jobs:
       contents: write
 
     steps:
+      - name: Check out release notes and requirements
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+
       - name: Download distributables
         uses: actions/download-artifact@v4
         with:
@@ -187,6 +227,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
+          body_path: packaging/Runtime requirements.txt
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: release-assets/*

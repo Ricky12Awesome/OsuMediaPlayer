@@ -11,3 +11,5 @@ tests/.environment-build-*/
 *.log
 tools/
 recovery/
+
+/target/

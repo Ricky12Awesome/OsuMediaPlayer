@@ -1,0 +1,450 @@
+use super::*;
+impl Music {
+    fn playback_buttons(&self, cx: &Cx) -> Div {
+        let t = self.theme();
+        let p = &self.prefs;
+        let active = move |s: Stateful<Div>| s.text_color(t.accent).bg(t.accent.opacity(0.09));
+        let tiny = self.small();
+        let n = if tiny { 22. } else { 25. };
+        let skip = if tiny { 17. } else { 20. };
+        let play = if tiny { 34. } else { 39. };
+        let disabled = self.current.is_none();
+        row()
+            .gap(r(if self.width() <= 400. {
+                5.
+            } else if tiny {
+                8.
+            } else {
+                12.
+            }))
+            .flex_shrink_0()
+            .justify_center()
+            .child(
+                icon("shuffle", "Shuffle", 17., cx, |s, _, cx| {
+                    s.prefs.shuffle = !s.prefs.shuffle;
+                    s.changed(cx);
+                })
+                .w(r(n))
+                .h(r(27.))
+                .when(p.shuffle, active),
+            )
+            .child(
+                icon("previous", "SkipBack", skip, cx, |s, _, cx| {
+                    s.step(true, false, cx)
+                })
+                .size(r(n))
+                .text_color(rgb(0xcabbce))
+                .when(disabled, |s| s.opacity(0.35)),
+            )
+            .child(
+                icon(
+                    "play",
+                    if self.playing { "Pause" } else { "Play" },
+                    21.,
+                    cx,
+                    |s, _, cx| s.toggle(cx),
+                )
+                .rounded_full()
+                .bg(t.accent)
+                .text_color(white())
+                .size(r(play))
+                .when(!self.playing, |s| s.pl(r(3.)))
+                .shadow(vec![BoxShadow {
+                    inset: false,
+                    color: t.accent.opacity(0.4),
+                    offset: point(px(0.), px(3.)),
+                    blur_radius: px(20.),
+                    spread_radius: px(0.),
+                }])
+                .when(disabled, |s| s.opacity(0.35)),
+            )
+            .child(
+                icon("next", "SkipForward", skip, cx, |s, _, cx| {
+                    s.step(false, false, cx)
+                })
+                .size(r(n))
+                .text_color(rgb(0xcabbce))
+                .when(disabled, |s| s.opacity(0.35)),
+            )
+            .child(
+                icon(
+                    "repeat",
+                    if p.repeat == "one" {
+                        "Repeat1"
+                    } else {
+                        "Repeat"
+                    },
+                    17.,
+                    cx,
+                    |s, _, cx| {
+                        s.prefs.repeat = match s.prefs.repeat.as_str() {
+                            "off" => "all",
+                            "all" => "one",
+                            _ => "off",
+                        }
+                        .into();
+                        s.changed(cx);
+                    },
+                )
+                .w(r(n))
+                .h(r(27.))
+                .when(p.repeat != "off", active),
+            )
+    }
+    fn extras(&self, cx: &Cx) -> Div {
+        let t = self.theme();
+        let p = &self.prefs;
+        let tiny = self.small();
+        let n = if tiny { 23. } else { 31. };
+        let icon_size = if tiny { 14. } else { 17. };
+        let active = move |s: Stateful<Div>| s.text_color(t.accent).bg(t.accent.opacity(0.09));
+        let list_icon = match (p.list_left, p.sidebar_hidden) {
+            (true, true) => "PanelLeftOpen",
+            (true, false) => "PanelLeftClose",
+            (false, true) => "PanelRightOpen",
+            _ => "PanelRightClose",
+        };
+        let volume = if p.muted { 0. } else { p.volume as f32 };
+        let bounds = Rc::new(Cell::default());
+        let volume_width = if self.width() <= 850. {
+            42.
+        } else if self.width() <= 1100. {
+            58.
+        } else {
+            76.
+        };
+        row()
+            .justify_end()
+            .gap(r(if tiny { 3. } else { 7. }))
+            .flex_shrink_0()
+            .child(
+                icon("queue", "ListMusic", icon_size, cx, |s, w, cx| {
+                    s.show_popup(Popup::Queue, w, cx)
+                })
+                .size(r(n))
+                .relative()
+                .when(!self.queue.pending.is_empty(), |s| {
+                    s.child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .bg(t.accent)
+                            .text_color(white())
+                            .rounded_full()
+                            .text_size(r(10.))
+                            .line_height(r(14.))
+                            .min_w(r(14.))
+                            .text_center()
+                            .child(count(self.queue.pending.len())),
+                    )
+                }),
+            )
+            .child(
+                icon("shortcuts", "Keyboard", icon_size, cx, |s, w, cx| {
+                    s.show_popup(Popup::Shortcuts, w, cx)
+                })
+                .size(r(n)),
+            )
+            .child(
+                icon("settings", "Settings2", icon_size, cx, |s, _, cx| {
+                    s.prefs.settings_open = !s.prefs.settings_open;
+                    s.changed(cx);
+                })
+                .aria_label(if p.settings_open {
+                    "Hide settings"
+                } else {
+                    "Show settings"
+                })
+                .size(r(n))
+                .when(p.settings_open, active),
+            )
+            .child(
+                icon("sidebar", list_icon, icon_size + 2., cx, |s, _, cx| {
+                    s.prefs.sidebar_hidden = !s.prefs.sidebar_hidden;
+                    s.changed(cx);
+                })
+                .size(r(n))
+                .when(!p.sidebar_hidden, active),
+            )
+            .child(
+                icon(
+                    "mute",
+                    if volume == 0. {
+                        "VolumeX"
+                    } else if volume < 0.5 {
+                        "Volume1"
+                    } else {
+                        "Volume2"
+                    },
+                    icon_size + 2.,
+                    cx,
+                    |s, _, cx| {
+                        s.prefs.muted = !s.prefs.muted;
+                        s.apply_volume();
+                        s.changed(cx);
+                    },
+                )
+                .size(r(n)),
+            )
+            .child(
+                row()
+                    .id("volume")
+                    .role(Role::Slider)
+                    .aria_label("Volume")
+                    .aria_min_numeric_value(0.)
+                    .aria_max_numeric_value(1.)
+                    .aria_numeric_value(volume as f64)
+                    .relative()
+                    .h(r(22.))
+                    .w(r(volume_width))
+                    .cursor_pointer()
+                    .child(read_bounds(bounds.clone()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                            s.drag = Some(Drag::Volume(bounds.get()));
+                            s.pointer(e.position, cx);
+                        }),
+                    )
+                    .child(
+                        div().w_full().bg(t.range).h(r(3.)).rounded_full().child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .w(relative(volume))
+                                .bg(t.accent),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(r((volume_width - 6.) * volume))
+                            .size(r(6.))
+                            .rounded_full()
+                            .bg(t.pale),
+                    ),
+            )
+            .child(
+                icon(
+                    "fullscreen",
+                    if self.fullscreen {
+                        "Minimize2"
+                    } else {
+                        "Maximize2"
+                    },
+                    icon_size,
+                    cx,
+                    |_, w, _| w.toggle_fullscreen(),
+                )
+                .size(r(n)),
+            )
+    }
+    fn scrubber(&self, cx: &Cx) -> Stateful<Div> {
+        let t = self.theme();
+        let scrubbing = matches!(self.drag, Some(Drag::Seek));
+        let fraction = if self.duration > 0. {
+            (self.position / self.duration).clamp(0., 1.) as f32
+        } else {
+            0.
+        };
+        let progress = if scrubbing {
+            self.preview.unwrap_or(fraction)
+        } else {
+            fraction
+        };
+        let tooltip = |position: f32, width: f32, label: String| {
+            div()
+                .absolute()
+                .bottom(r(15.))
+                .left(r((position * self.width() - width * 0.5)
+                    .clamp(0., (self.width() - width).max(0.))))
+                .w(r(width))
+                .text_center()
+                .text_size(r(18.))
+                .line_height(r(18.))
+                .py(r(4.))
+                .rounded(r(5.))
+                .bg(t.muted)
+                .border_1()
+                .border_color(t.border)
+                .text_color(rgb(0xead9e8))
+                .child(label)
+        };
+        row()
+            .id("seek")
+            .role(Role::Slider)
+            .aria_label("Seek")
+            .aria_min_numeric_value(0.)
+            .aria_max_numeric_value(self.duration)
+            .aria_numeric_value(progress as f64 * self.duration)
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(r(-8.))
+            .h(r(16.))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                    if s.current.is_some() {
+                        s.drag = Some(Drag::Seek);
+                        s.pointer(e.position, cx);
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                if s.drag.is_none() && s.current.is_some() {
+                    s.preview = Some((e.position.x / s.viewport.width).clamp(0., 1.));
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|s, hover: &bool, _, cx| {
+                if !*hover && s.drag.is_none() {
+                    s.preview = None;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .relative()
+                    .rounded_full()
+                    .h(r(3.))
+                    .w_full()
+                    .bg(t.range)
+                    .child(
+                        div()
+                            .rounded_full()
+                            .h_full()
+                            .bg(t.accent)
+                            .w(relative(progress)),
+                    )
+                    .when_some(self.preview, |d, f| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(relative(f.min(progress)))
+                                .w(relative((progress - f).abs()))
+                                .h_full()
+                                .bg(t.pale),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(r((self.width() - 8.) * progress))
+                    .rounded_full()
+                    .size(r(8.))
+                    .bg(white()),
+            )
+            .when_some(self.preview, |d, f| {
+                d.child(tooltip(
+                    progress,
+                    144.,
+                    format!(
+                        "{} / {}",
+                        duration(progress as f64 * self.duration),
+                        duration(self.duration)
+                    ),
+                ))
+                .when(!scrubbing, |d| {
+                    d.child(tooltip(f, 80., duration(f as f64 * self.duration)))
+                })
+            })
+    }
+    pub(super) fn transport(&mut self, cx: &mut Cx) -> Div {
+        let t = self.theme();
+        let narrow = self.width() <= 520.;
+        let height = if narrow {
+            120.
+        } else if self.small() {
+            70.
+        } else if self.height() <= 760. {
+            68.
+        } else if self.width() >= 1550. {
+            76.
+        } else {
+            72.
+        };
+        let art = self.thumb(self.current, 38., false, cx);
+        let (title, artist) = self
+            .song()
+            .map(|s| (self.prefs.title(s), self.prefs.artist(s)))
+            .unwrap_or(("Your song starts here", "Pick a song and press play"));
+        let left = self.prefs.controls_left;
+        let song = row()
+            .gap(r(8.))
+            .min_w_0()
+            .overflow_hidden()
+            .when(left, |s| s.justify_center())
+            .child(art)
+            .child(
+                col()
+                    .gap(r(3.))
+                    .when(left, |s| s.text_center())
+                    .child(
+                        div()
+                            .id("playing-title")
+                            .tooltip(hint(title.to_owned()))
+                            .truncate()
+                            .text_color(rgb(0xe6d9eb))
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .child(title.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .id("playing-artist")
+                            .tooltip(hint(artist.to_owned()))
+                            .truncate()
+                            .text_color(rgb(0x9f8aab))
+                            .child(artist.to_owned()),
+                    ),
+            )
+            .when_some(self.current, |d, i| d.child(self.heart(i, true, cx)))
+            .when(self.current.is_none(), |s| {
+                s.child(div().text_color(rgb(0x52465d)).child(glyph("Heart", 17.)))
+            });
+        let controls = self.playback_buttons(cx);
+        let extras = self.extras(cx);
+        let mut bar = row()
+            .relative()
+            .h(r(height))
+            .flex_shrink_0()
+            .w_full()
+            .bg(t.transport)
+            .border_t_1()
+            .border_color(t.border)
+            .px(r(if self.small() { 12. } else { 24. }))
+            .pt(r(6.))
+            .gap(r(if self.small() { 8. } else { 24. }));
+        if narrow {
+            bar = bar
+                .flex_col()
+                .gap_0()
+                .pt(r(12.))
+                .pb(r(6.))
+                .px(r(13.))
+                .child(song.w_full().h(r(34.)).flex_shrink_0())
+                .child(controls.h(r(34.)).when(left, |d| d.self_start().ml(r(30.))))
+                .child(extras.h(r(34.)).self_end());
+        } else {
+            let a = row().flex_1().min_w_0();
+            let b = row().flex_1().min_w_0().justify_center();
+            bar = if left {
+                bar.child(a.child(controls)).child(b.child(song))
+            } else {
+                bar.child(a.child(song)).child(b.child(controls))
+            };
+            bar = bar.child(
+                row()
+                    .flex_1()
+                    .min_w(r(if self.small() { 196. } else { 266. }))
+                    .justify_end()
+                    .child(extras),
+            );
+        }
+        bar.child(self.scrubber(cx))
+    }
+}

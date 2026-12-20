@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+case "$(uname -m)" in
+    arm64) mpv_lib=/opt/homebrew/opt/mpv/lib ;;
+    *) mpv_lib=/usr/local/opt/mpv/lib ;;
+esac
+export DYLD_LIBRARY_PATH="$mpv_lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+exec "$here/osu-media-player" "$@"

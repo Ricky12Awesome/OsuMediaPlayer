@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=OsuMediaPlayer
+Exec=osu-media-player
+Icon=osu-media-player
+Categories=AudioVideo;Audio;Player;
+Terminal=false

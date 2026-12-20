@@ -1,0 +1,47 @@
+[package]
+name = "osu-media-player"
+version = "0.4.0"
+edition = "2024"
+license = "MIT"
+publish = false
+default-run = "osu-media-player"
+
+[[bin]]
+name = "osu-media-player"
+path = "native/main.rs"
+
+[dependencies]
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "b3503fcd910f715554969a4750b737d0d81e1654" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "b3503fcd910f715554969a4750b737d0d81e1654", features = ["x11", "wayland"] }
+anyhow = "1"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+bincode = "1.3"
+dirs = "6"
+libc = "0.2"
+libloading = "0.9"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+rustfft = "6"
+regex = "1"
+unicode-normalization = "0.1"
+chrono = "0.4"
+rand = "0.9"
+souvlaki = "0.8"
+discord-rich-presence = "1"
+open = "5"
+unicode-segmentation = "1"
+async-channel = "2"
+include_dir = "0.7"
+raw-window-handle = "0.6"
+rusty-leveldb = "4"
+tempfile = "3"
+
+[dev-dependencies]
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "b3503fcd910f715554969a4750b737d0d81e1654", features = ["test-support"] }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "b3503fcd910f715554969a4750b737d0d81e1654", features = ["test-support"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "debuginfo"
