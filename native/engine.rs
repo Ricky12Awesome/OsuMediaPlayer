@@ -1,7 +1,4 @@
-use crate::{
-    artwork,
-    player::{Player, Snapshot},
-};
+use crate::player::{Player, Snapshot, VideoView};
 use gpui::RenderImage;
 use std::{
     path::PathBuf,
@@ -49,12 +46,7 @@ pub struct Update {
 
 #[derive(Default, PartialEq)]
 struct View {
-    width: u32,
-    height: u32,
-    cover: bool,
-    blur: f32,
-    style: String,
-    direction: String,
+    video: Arc<VideoView>,
     fft_size: usize,
 }
 
@@ -109,12 +101,14 @@ impl Engine {
                 fft_size,
             } => {
                 pending.view = Some(View {
-                    width,
-                    height,
-                    cover,
-                    blur: if blur.is_finite() { blur } else { 0.0 },
-                    style,
-                    direction,
+                    video: Arc::new(VideoView {
+                        width,
+                        height,
+                        cover,
+                        blur: if blur.is_finite() { blur } else { 0.0 },
+                        style,
+                        direction,
+                    }),
                     fft_size,
                 });
             }
@@ -164,7 +158,6 @@ fn run(
     let mut generation = 0;
     let mut active = false;
     let mut view = View::default();
-    let mut raw_frame = None;
     let mut frame = None;
     let mut previous = None;
     let mut last_tick = None::<Instant>;
@@ -201,7 +194,6 @@ fn run(
             false
         };
         if pending.transport.is_some() {
-            raw_frame = None;
             frame = None;
             previous = None;
             let _ = drain.try_recv();
@@ -257,24 +249,17 @@ fn run(
                 }
                 if active {
                     if let Some((path, offset)) = pending.video {
-                        raw_frame = None;
                         frame = None;
                         player.set_video(path.as_deref(), offset);
                     }
                     state = player.tick();
-                    let rendered = player.frame_with_fit(view.width, view.height, view.cover);
-                    visible = view.width != 0 && view.height != 0 && player.video_visible();
+                    let rendered = player.video_frame(&view.video);
+                    visible =
+                        view.video.width != 0 && view.video.height != 0 && player.video_visible();
                     if !visible {
-                        raw_frame = None;
                         frame = None;
-                    } else if rendered.is_some() || view_changed {
-                        if let Some(rendered) = rendered {
-                            raw_frame = Some(rendered);
-                        }
-                        frame = raw_frame.as_ref().map(|image| {
-                            artwork::blur_frame(image, view.blur, &view.style, &view.direction)
-                                .unwrap_or_else(|| image.clone())
-                        });
+                    } else if rendered.is_some() {
+                        frame = rendered;
                     }
                     if view.fft_size > 0 && !state.paused {
                         (spectrum, waveform) = player.signals(view.fft_size);

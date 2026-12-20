@@ -5,14 +5,47 @@ mod signal;
 pub use settings::{FrequencyRange, Settings};
 
 use gpui::{AnyElement, Hsla, IntoElement, Styled, canvas, rgb};
-use std::{f32::consts::TAU, time::Instant};
+use std::{
+    f32::consts::TAU,
+    time::{Duration, Instant},
+};
 
 #[derive(Default)]
 pub struct Visualizer {
     settings: Option<std::sync::Arc<Settings>>,
     signal: signal::Signal,
-    sampled_at: Option<Instant>,
+    clock: FrameClock,
     angle: f32,
+}
+
+#[derive(Default)]
+struct FrameClock {
+    sampled_at: Option<Instant>,
+    deadline: Option<Instant>,
+}
+
+impl FrameClock {
+    fn advance(&mut self, now: Instant, fps: usize, force: bool) -> Option<f32> {
+        if fps == 0 {
+            self.deadline = None;
+        } else {
+            let interval = Duration::from_secs_f64(1.0 / fps as f64);
+            let deadline = self.deadline.unwrap_or(now);
+            // Allow a little presentation jitter. Keep the original phase so a
+            // slightly early or late frame doesn't shift all subsequent deadlines.
+            let early = now + interval / 4;
+            if !force && early < deadline {
+                return None;
+            }
+            self.deadline = Some(if force || early >= deadline + interval {
+                now + interval
+            } else {
+                deadline + interval
+            });
+        }
+        let last = self.sampled_at.replace(now);
+        Some(last.map_or(1.0 / 60.0, |last| (now - last).as_secs_f32()))
+    }
 }
 
 impl Visualizer {
@@ -35,7 +68,7 @@ impl Visualizer {
                     || previous.fft_size != settings.fft_size
             }) {
                 self.signal = signal::Signal::default();
-                self.sampled_at = None;
+                self.clock = FrameClock::default();
             }
             self.settings = Some(settings.into());
         }
@@ -43,20 +76,14 @@ impl Visualizer {
         let active = settings.enabled && !(spectrum.is_empty() && waveform.is_empty());
         if !active {
             self.signal.clear();
-            self.sampled_at = None;
-        } else {
-            let now = Instant::now();
-            let elapsed = self.sampled_at.map(|last| (now - last).as_secs_f32());
-            if changed
-                || settings.max_fps == 0
-                || elapsed.is_none_or(|dt| dt >= 1.0 / settings.max_fps as f32 - 0.0005)
-            {
-                let dt = elapsed.unwrap_or_default();
-                self.signal.update(settings, spectrum, waveform, dt);
-                self.angle = (self.angle + settings.rotation_speed.to_radians() * dt.min(0.1))
-                    .rem_euclid(TAU);
-                self.sampled_at = Some(now);
-            }
+            self.clock = FrameClock::default();
+        } else if let Some(dt) = self
+            .clock
+            .advance(Instant::now(), settings.max_fps, changed)
+        {
+            self.signal.update(settings, spectrum, waveform, dt);
+            self.angle =
+                (self.angle + settings.rotation_speed.to_radians() * dt.min(0.1)).rem_euclid(TAU);
         }
 
         let frame = self.signal.frame;
@@ -92,4 +119,39 @@ fn parse_color(color: &str) -> Option<Hsla> {
     let hex = color.strip_prefix('#')?;
     (hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| rgb(u32::from_str_radix(hex, 16).unwrap()).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_limits_keep_their_phase_at_the_playback_tick_rate() {
+        let start = Instant::now();
+        for fps in [30, 60] {
+            let mut clock = FrameClock::default();
+            let frames = (0..=125)
+                .filter(|i| {
+                    let now = start + Duration::from_millis(i * 16);
+                    clock.advance(now, fps, false).is_some()
+                })
+                .count();
+            assert_eq!(frames, 1 + 2 * fps);
+        }
+    }
+
+    #[test]
+    fn jitter_does_not_skip_a_refresh_and_stalls_do_not_cause_bursts() {
+        let mut clock = FrameClock::default();
+        let start = Instant::now();
+        for millis in [0, 15, 34, 49, 68, 81, 100, 650] {
+            let now = start + Duration::from_millis(millis);
+            assert!(clock.advance(now, 60, false).unwrap() > 0.);
+        }
+        let now = start + Duration::from_millis(651);
+        assert_eq!(clock.advance(now, 60, false), None);
+        assert!(clock.advance(now, 30, true).is_some());
+        assert_eq!(clock.advance(now, 30, false), None);
+        assert!(clock.advance(now, 0, false).is_some());
+    }
 }

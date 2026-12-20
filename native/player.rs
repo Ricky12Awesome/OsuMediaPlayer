@@ -9,10 +9,10 @@ use ffi::{Api, Mpv, PlaybackEvent, flag, number};
 use gpui::RenderImage;
 use std::{
     path::{Path, PathBuf},
-    rc::Rc,
     sync::Arc,
 };
 use video::Video;
+pub(crate) use video::VideoView;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -24,7 +24,7 @@ pub struct Snapshot {
 }
 
 pub struct Player {
-    api: Rc<Api>,
+    api: Arc<Api>,
     muted: bool,
     audio: Option<Mpv>,
     video: Option<Video>,
@@ -273,16 +273,15 @@ impl Player {
 
     #[cfg(test)]
     pub fn frame(&mut self, width: u32, height: u32) -> Option<Arc<RenderImage>> {
-        self.frame_with_fit(width, height, false)
+        self.video_frame(&Arc::new(VideoView {
+            width,
+            height,
+            ..Default::default()
+        }))
     }
 
-    pub fn frame_with_fit(
-        &mut self,
-        width: u32,
-        height: u32,
-        cover: bool,
-    ) -> Option<Arc<RenderImage>> {
-        match self.video.as_mut()?.frame(width, height, cover) {
+    pub fn video_frame(&mut self, view: &Arc<VideoView>) -> Option<Arc<RenderImage>> {
+        match self.video.as_mut()?.frame(view) {
             Ok(frame) => frame,
             Err(error) => {
                 self.video = None;
@@ -331,7 +330,16 @@ impl Player {
                 }
             }
         }
-        if let Err(error) = self.analysis.as_mut()?.update(self.position) {
+        // time-pos can stay fixed for an entire decoder packet (over 90 ms for WAV).
+        // Sample at the audio output clock, falling back during seeks and pause.
+        let seconds = self
+            .audio
+            .as_ref()
+            .filter(|_| !self.paused)
+            .and_then(|audio| audio.number(c"audio-pts"))
+            .filter(|pts| *pts >= 0.0 && (*pts - self.position).abs() < 0.25)
+            .unwrap_or(self.position);
+        if let Err(error) = self.analysis.as_mut()?.update(seconds, self.duration) {
             self.analysis_source = None;
             self.analysis = None;
             self.error = Some(format!("Audio analysis: {error:#}"));

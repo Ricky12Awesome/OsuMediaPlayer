@@ -4,7 +4,7 @@ use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     path::Path,
     ptr::{self, NonNull},
-    rc::Rc,
+    sync::Arc,
 };
 
 #[repr(C)]
@@ -39,7 +39,7 @@ impl RenderParam {
 type WakeCallback = Option<unsafe extern "C" fn(*mut c_void)>;
 
 // libmpv calls from its own threads and prohibits any reentrant client work.
-// The borrowed Thread lives inside the Rc<Api> held through handle destruction.
+// The API and render context keep their Thread pointers alive until callbacks are removed.
 unsafe extern "C" fn wake_owner(context: *mut c_void) {
     unsafe { &*context.cast::<std::thread::Thread>() }.unpark();
 }
@@ -88,7 +88,7 @@ mpv_api! {
 }
 
 impl Api {
-    pub fn load() -> Result<Rc<Self>> {
+    pub fn load() -> Result<Arc<Self>> {
         let names: &[&str] = if cfg!(target_os = "windows") {
             &["libmpv-2.dll", "mpv-2.dll"][..]
         } else if cfg!(target_os = "macos") {
@@ -108,7 +108,7 @@ impl Api {
                 .and_then(Self::bind)
             {
                 Ok(api) if unsafe { (api.client_api_version)() } >> 16 == 2 => {
-                    return Ok(Rc::new(api));
+                    return Ok(Arc::new(api));
                 }
                 Ok(_) => errors.push(format!("{name}: incompatible client API")),
                 Err(error) => errors.push(format!("{name}: {error}")),
@@ -138,12 +138,12 @@ pub(super) enum PlaybackEvent {
 }
 
 pub(super) struct Mpv {
-    api: Rc<Api>,
+    api: Arc<Api>,
     handle: NonNull<c_void>,
 }
 
 impl Mpv {
-    pub fn new(api: Rc<Api>, options: &[(&CStr, &CStr)]) -> Result<Self> {
+    pub fn new(api: Arc<Api>, options: &[(&CStr, &CStr)]) -> Result<Self> {
         let handle = NonNull::new(unsafe { (api.create)() }).context("mpv_create failed")?;
         let mpv = Self { api, handle };
         let defaults = [
@@ -299,16 +299,10 @@ impl Mpv {
             )
         })?;
         let handle = NonNull::new(context).context("mpv render context is null")?;
-        unsafe {
-            (self.api.render_context_set_update_callback)(
-                context,
-                Some(wake_owner),
-                ptr::from_ref(&self.api.owner).cast_mut().cast(),
-            )
-        };
         Ok(RenderContext {
             api: self.api.clone(),
             handle,
+            listener: None,
         })
     }
 }
@@ -323,11 +317,30 @@ impl Drop for Mpv {
 }
 
 pub(super) struct RenderContext {
-    api: Rc<Api>,
+    api: Arc<Api>,
     handle: NonNull<c_void>,
+    listener: Option<Box<std::thread::Thread>>,
 }
 
+// SAFETY: libmpv2 permits moving a software render context between threads.
+// A single worker owns all render calls and frees the context before Mpv drops.
+unsafe impl Send for RenderContext {}
+
 impl RenderContext {
+    pub fn listen(&mut self) {
+        // Keep the callback address stable even if the context moves.
+        let thread = self
+            .listener
+            .get_or_insert_with(|| Box::new(std::thread::current()));
+        unsafe {
+            (self.api.render_context_set_update_callback)(
+                self.handle.as_ptr(),
+                Some(wake_owner),
+                ptr::from_ref(thread.as_ref()).cast_mut().cast(),
+            )
+        };
+    }
+
     pub fn updated(&self) -> bool {
         unsafe { (self.api.render_context_update)(self.handle.as_ptr()) & 1 != 0 }
     }

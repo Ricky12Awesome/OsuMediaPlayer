@@ -4,15 +4,15 @@ use rustfft::{Fft, FftPlanner, num_complex::Complex32};
 use std::{
     ffi::CString,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom},
+    io::Read,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::Arc,
 };
 
 const RATE: f64 = 44_100.0;
-const MAX_SIZE: usize = 8192;
 const WINDOW_SECONDS: f64 = 8.0;
+const WINDOW_BYTES: usize = (RATE * WINDOW_SECONDS) as usize * 2;
+const PREFETCH_SECONDS: f64 = 0.75;
 
 pub(super) struct Analysis {
     decoder: Mpv,
@@ -20,9 +20,10 @@ pub(super) struct Analysis {
     pcm: PathBuf,
     source: PathBuf,
     start: Option<f64>,
-    complete: bool,
+    pending: Option<f64>,
+    data: Vec<u8>,
     samples: Vec<f32>,
-    position: Option<u64>,
+    position: Option<usize>,
     fft: Arc<dyn Fft<f32>>,
     fft_input: Vec<Complex32>,
     fft_scratch: Vec<Complex32>,
@@ -31,7 +32,7 @@ pub(super) struct Analysis {
 }
 
 impl Analysis {
-    pub fn new(api: Rc<Api>, source: &Path, size: usize) -> Result<Self> {
+    pub fn new(api: Arc<Api>, source: &Path, size: usize) -> Result<Self> {
         anyhow::ensure!(
             matches!(size, 256 | 512 | 1024 | 2048 | 4096 | 8192),
             "Invalid analysis window"
@@ -60,7 +61,8 @@ impl Analysis {
             pcm,
             source,
             start: None,
-            complete: false,
+            pending: None,
+            data: Vec::with_capacity(WINDOW_BYTES),
             samples: Vec::new(),
             position: None,
             fft_scratch: vec![Complex32::default(); fft.get_inplace_scratch_len()],
@@ -73,64 +75,78 @@ impl Analysis {
         })
     }
 
-    pub fn update(&mut self, seconds: f64) -> Result<()> {
-        for event in self.decoder.events() {
-            match event {
-                PlaybackEvent::Eof => self.complete = true,
-                PlaybackEvent::Error(error) => anyhow::bail!("{error}"),
-                PlaybackEvent::Loaded => self.complete = false,
-            }
+    fn decode(&mut self, seconds: f64) -> Result<()> {
+        if self.pending.is_some() {
+            self.decoder.command(&[c"stop"])?;
+            self.decoder.events();
         }
+        match fs::remove_file(&self.pcm) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let start = (seconds - 0.25).max(0.0);
+        self.decoder.load(&self.source, start)?;
+        self.pending = Some(start);
+        Ok(())
+    }
+
+    pub fn update(&mut self, seconds: f64, duration: f64) -> Result<()> {
         let size = self.fft.len();
         let half_window = size as f64 / (2.0 * RATE);
         let sample_start = (seconds - half_window).max(0.0);
-        if self.start.is_none_or(|start| {
-            sample_start < start || seconds + half_window >= start + WINDOW_SECONDS
-        }) {
-            self.decoder.command(&[c"stop"])?;
-            match fs::remove_file(&self.pcm) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+        let covers =
+            |start: f64| start <= sample_start && seconds + half_window <= start + WINDOW_SECONDS;
+        for event in self.decoder.events() {
+            match event {
+                PlaybackEvent::Eof => {
+                    if let Some(start) = self.pending.take().filter(|&start| covers(start)) {
+                        // Reuse one bounded mono window across all frames in this interval.
+                        self.data.clear();
+                        File::open(&self.pcm)?
+                            .take(WINDOW_BYTES as u64)
+                            .read_to_end(&mut self.data)?;
+                        self.start = Some(start);
+                        self.position = None;
+                    }
+                }
+                PlaybackEvent::Error(error) => anyhow::bail!("{error}"),
+                PlaybackEvent::Loaded => {}
             }
-            let start = (seconds - 0.25).max(0.0);
-            self.decoder.load(&self.source, start)?;
-            self.start = Some(start);
-            self.complete = false;
-            self.position = None;
+        }
+        let Some(start) = self.start.filter(|&start| covers(start)) else {
+            if !self.pending.is_some_and(covers) {
+                self.decode(seconds)?;
+            }
             self.samples.clear();
             self.spectrum.clear();
+            self.position = None;
+            return Ok(());
+        };
+        // Keep sampling this window while mpv decodes an overlapping replacement.
+        let end = start + WINDOW_SECONDS;
+        if self.pending.is_none()
+            && seconds >= end - PREFETCH_SECONDS
+            && (duration <= 0.0 || duration + half_window > end)
+        {
+            self.decode(seconds)?;
         }
-        let position = ((sample_start - self.start.unwrap_or_default()).max(0.0) * RATE) as u64;
+        let position = ((sample_start - start) * RATE) as usize;
         if self.position == Some(position) {
             return Ok(());
         }
-        let Ok(mut file) = File::open(&self.pcm) else {
-            return Ok(());
-        };
-        let mut data = [0; MAX_SIZE * 2];
-        let bytes = &mut data[..size * 2];
-        file.seek(SeekFrom::Start(position * 2))?;
-        let mut count = 0;
-        while count < bytes.len() {
-            let read = file.read(&mut bytes[count..])?;
-            if read == 0 {
-                break;
-            }
-            count += read;
-        }
-        if count < bytes.len() && !self.complete {
-            return Ok(());
-        }
         self.position = Some(position);
+        let bytes = self.data.get(position * 2..).unwrap_or_default();
         self.samples.clear();
         self.samples.extend(
             bytes
                 .as_chunks::<2>()
                 .0
                 .iter()
-                .map(|pair| f32::from(i16::from_ne_bytes([pair[0], pair[1]])) / 32768.0),
+                .take(size)
+                .map(|pair| f32::from(i16::from_ne_bytes(*pair)) / 32768.0),
         );
+        self.samples.resize(size, 0.0);
         self.spectrum.clear();
         Ok(())
     }

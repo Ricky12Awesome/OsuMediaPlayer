@@ -142,3 +142,74 @@ fn switch_original_video_containers_without_restarting_audio() {
         assert!(player.frame(160, 90).is_none());
     }
 }
+
+#[test]
+#[ignore = "requires the generated tests/environment fixture and libmpv2"]
+fn visualizer_tracks_audio_through_video_and_analysis_window_changes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/environment");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
+    // WAV packets in the fixture span multiple display frames.
+    let song = manifest["songs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|song| {
+            song["audio"]["filename"]
+                .as_str()
+                .is_some_and(|name| name.ends_with(".wav"))
+        })
+        .unwrap();
+    let path =
+        |kind: &str| crate::model::media_path(&root, song[kind]["hash"].as_str().unwrap()).unwrap();
+    let mut player = Player::new(true).unwrap();
+    player
+        .load_paused(&path("audio"), Some(&path("video")), 0., 0., true)
+        .unwrap();
+    wait(&mut player, |player, _| !player.signals(8192).1.is_empty());
+    player.seek(7.3);
+    wait(&mut player, |player, state| {
+        let _ = player.frame(160, 90);
+        (state.position - 7.3).abs() < 0.05 && !player.signals(8192).1.is_empty()
+    });
+    let view = Arc::new(VideoView {
+        width: 192,
+        height: 108,
+        cover: true,
+        blur: 2.,
+        style: "classic".into(),
+        ..Default::default()
+    });
+    let mut frames = 0;
+    let mut previous = Vec::new();
+    let mut changed = 0;
+    let mut samples = 0;
+    player.set_paused(false);
+    wait(&mut player, |player, state| {
+        if let Some(image) = player.video_frame(&view) {
+            assert_eq!(image.as_bytes(0).unwrap().len(), 192 * 108 * 4);
+            frames += 1;
+        }
+        let (bins, wave) = player.signals(8192);
+        assert_eq!(bins.len(), 4096, "lost FFT at {}", state.position);
+        assert!(
+            wave.iter().any(|v| v.abs() > 0.01),
+            "lost signal at {}",
+            state.position
+        );
+        changed += usize::from(wave != previous);
+        samples += 1;
+        previous = wave;
+        state.position >= 8.25
+    });
+    assert!(frames > 0);
+    assert!(
+        changed * 2 > samples,
+        "only {changed} fresh signals in {samples} samples"
+    );
+    player.set_paused(true);
+    player.seek(0.5);
+    wait(&mut player, |player, state| {
+        (state.position - 0.5).abs() < 0.05 && !player.signals(8192).1.is_empty()
+    });
+}
