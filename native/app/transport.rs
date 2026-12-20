@@ -1,13 +1,73 @@
 use super::*;
+fn toggle_icon(icon: Control, active: bool, t: Theme) -> Control {
+    icon.colors(active, move |mut d, f| {
+        let normal = d.text_style().color.unwrap_or(white());
+        d.text_color(mix(normal, mix(t.accent, t.pale, f.hover), f.selected))
+            .bg(mix(
+                white().opacity(0.035 * f.hover),
+                t.accent.opacity(0.09 + 0.07 * f.hover),
+                f.selected,
+            ))
+    })
+}
+
 impl Music {
+    fn play_button(&self, cx: &Cx) -> Control {
+        let t = self.theme();
+        let disabled = self.current.is_none();
+        let (diameter, n) = if self.small() { (34., 18.) } else { (39., 21.) };
+        let playing = self.playing;
+        let name = if playing { "Pause" } else { "Play" };
+        let d = button("play", cx, |s, _, cx| {
+            if s.current.is_some() {
+                s.toggle(cx);
+            }
+        })
+        .aria_label(name)
+        .tooltip(hint(name))
+        .size(r(diameter))
+        .rounded_full()
+        .when(disabled, |d| d.opacity(0.35).cursor_default());
+        animate(d, false, move |d, f| {
+            let hover = if disabled { 0. } else { f.hover };
+            let scale = if disabled {
+                1.
+            } else {
+                (1. + 0.05 * hover) * (1. - 0.04 * f.press)
+            };
+            d.child(
+                row()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .size(r(diameter * scale))
+                    .rounded_full()
+                    .bg(mix(t.accent, t.bright, hover))
+                    .text_color(white())
+                    .when(!playing, |d| d.pl(r(3.)))
+                    .shadow(vec![BoxShadow {
+                        inset: false,
+                        color: t.accent.opacity(0.4 - 0.17 * hover),
+                        offset: point(px(0.), px(3.)),
+                        blur_radius: px(10. + 2.5 * hover),
+                        spread_radius: px(0.),
+                    }])
+                    .child(
+                        svg()
+                            .path(if playing { "Pause.svg" } else { "Play.svg" })
+                            .size(r(n))
+                            .text_color(white())
+                            .with_transformation(Transformation::scale(size(scale, scale))),
+                    ),
+            )
+        })
+    }
+
     fn playback_buttons(&self, cx: &Cx) -> Div {
         let t = self.theme();
         let p = &self.prefs;
-        let active = move |s: Stateful<Div>| s.text_color(t.accent).bg(t.accent.opacity(0.09));
         let tiny = self.small();
         let n = if tiny { 22. } else { 25. };
         let skip = if tiny { 17. } else { 20. };
-        let play = if tiny { 34. } else { 39. };
         let disabled = self.current.is_none();
         row()
             .gap(r(if self.width() <= 400. {
@@ -25,44 +85,27 @@ impl Music {
                     s.changed(cx);
                 })
                 .w(r(n))
-                .h(r(27.))
-                .when(p.shuffle, active),
+                .h(r(if tiny { 24. } else { 27. }))
+                .map(|d| toggle_icon(d, p.shuffle, t)),
             )
             .child(
                 icon("previous", "SkipBack", skip, cx, |s, _, cx| {
                     s.step(true, false, cx)
                 })
-                .size(r(n))
+                .w(r(n))
+                .h(r(if tiny { 24. } else { 27. }))
+                .pr(r(if tiny { 4. } else { 6. }))
                 .text_color(rgb(0xcabbce))
                 .when(disabled, |s| s.opacity(0.35)),
             )
-            .child(
-                icon(
-                    "play",
-                    if self.playing { "Pause" } else { "Play" },
-                    21.,
-                    cx,
-                    |s, _, cx| s.toggle(cx),
-                )
-                .rounded_full()
-                .bg(t.accent)
-                .text_color(white())
-                .size(r(play))
-                .when(!self.playing, |s| s.pl(r(3.)))
-                .shadow(vec![BoxShadow {
-                    inset: false,
-                    color: t.accent.opacity(0.4),
-                    offset: point(px(0.), px(3.)),
-                    blur_radius: px(20.),
-                    spread_radius: px(0.),
-                }])
-                .when(disabled, |s| s.opacity(0.35)),
-            )
+            .child(self.play_button(cx))
             .child(
                 icon("next", "SkipForward", skip, cx, |s, _, cx| {
                     s.step(false, false, cx)
                 })
-                .size(r(n))
+                .w(r(n))
+                .h(r(if tiny { 24. } else { 27. }))
+                .pr(r(if tiny { 4. } else { 6. }))
                 .text_color(rgb(0xcabbce))
                 .when(disabled, |s| s.opacity(0.35)),
             )
@@ -87,8 +130,8 @@ impl Music {
                     },
                 )
                 .w(r(n))
-                .h(r(27.))
-                .when(p.repeat != "off", active),
+                .h(r(if tiny { 24. } else { 27. }))
+                .map(|d| toggle_icon(d, p.repeat != "off", t)),
             )
     }
     fn extras(&self, cx: &Cx) -> Div {
@@ -97,7 +140,6 @@ impl Music {
         let tiny = self.small();
         let n = if tiny { 23. } else { 31. };
         let icon_size = if tiny { 14. } else { 17. };
-        let active = move |s: Stateful<Div>| s.text_color(t.accent).bg(t.accent.opacity(0.09));
         let list_icon = match (p.list_left, p.sidebar_hidden) {
             (true, true) => "PanelLeftOpen",
             (true, false) => "PanelLeftClose",
@@ -144,7 +186,8 @@ impl Music {
                 icon("shortcuts", "Keyboard", icon_size, cx, |s, w, cx| {
                     s.show_popup(Popup::Shortcuts, w, cx)
                 })
-                .size(r(n)),
+                .w(r(n))
+                .h(r(if tiny { 24. } else { 31. })),
             )
             .child(
                 icon("settings", "Settings2", icon_size, cx, |s, _, cx| {
@@ -157,16 +200,18 @@ impl Music {
                     "Show settings"
                 })
                 .size(r(n))
-                .when(p.settings_open, active),
+                .map(|d| toggle_icon(d, p.settings_open, t)),
             )
-            .child(
-                icon("sidebar", list_icon, icon_size + 2., cx, |s, _, cx| {
-                    s.prefs.sidebar_hidden = !s.prefs.sidebar_hidden;
-                    s.changed(cx);
-                })
-                .size(r(n))
-                .when(!p.sidebar_hidden, active),
-            )
+            .when(!tiny, |d| {
+                d.child(
+                    icon("sidebar", list_icon, icon_size + 2., cx, |s, _, cx| {
+                        s.prefs.sidebar_hidden = !s.prefs.sidebar_hidden;
+                        s.changed(cx);
+                    })
+                    .size(r(n))
+                    .map(|d| toggle_icon(d, !p.sidebar_hidden, t)),
+                )
+            })
             .child(
                 icon(
                     "mute",
@@ -185,7 +230,8 @@ impl Music {
                         s.changed(cx);
                     },
                 )
-                .size(r(n)),
+                .w(r(n))
+                .h(r(if tiny { 24. } else { 31. })),
             )
             .child(
                 row()
@@ -237,7 +283,8 @@ impl Music {
                     cx,
                     |_, w, _| w.toggle_fullscreen(),
                 )
-                .size(r(n)),
+                .w(r(n))
+                .h(r(if tiny { 24. } else { 31. })),
             )
     }
     fn scrubber(&self, cx: &Cx) -> Stateful<Div> {
@@ -256,7 +303,8 @@ impl Music {
         let tooltip = |position: f32, width: f32, label: String| {
             div()
                 .absolute()
-                .bottom(r(15.))
+                .bottom(r(11. + 4. * self.motion.tooltip))
+                .opacity(self.motion.tooltip)
                 .left(r((position * self.width() - width * 0.5)
                     .clamp(0., (self.width() - width).max(0.))))
                 .w(r(width))
@@ -337,9 +385,17 @@ impl Music {
                     .left(r((self.width() - 8.) * progress))
                     .rounded_full()
                     .size(r(8.))
-                    .bg(white()),
+                    .bg(white())
+                    .shadow(vec![BoxShadow {
+                        inset: false,
+                        color: t.accent.opacity(0.25),
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: px(4.),
+                        spread_radius: px(0.),
+                    }]),
             )
-            .when_some(self.preview, |d, f| {
+            .when(self.motion.tooltip > 0., |d| {
+                let f = self.motion.last_preview;
                 d.child(tooltip(
                     progress,
                     144.,
@@ -354,10 +410,8 @@ impl Music {
                 })
             })
     }
-    pub(super) fn transport(&mut self, cx: &mut Cx) -> Div {
-        let t = self.theme();
-        let narrow = self.width() <= 520.;
-        let height = if narrow {
+    pub(super) fn transport_height(&self) -> f32 {
+        if self.width() <= 520. {
             120.
         } else if self.small() {
             70.
@@ -367,7 +421,12 @@ impl Music {
             76.
         } else {
             72.
-        };
+        }
+    }
+    pub(super) fn transport(&mut self, cx: &mut Cx) -> Div {
+        let t = self.theme();
+        let narrow = self.width() <= 520.;
+        let height = self.transport_height();
         let art = self.thumb(self.current, 38., false, cx);
         let (title, artist) = self
             .song()
@@ -377,8 +436,8 @@ impl Music {
         let song = row()
             .gap(r(8.))
             .min_w_0()
-            .overflow_hidden()
-            .when(left, |s| s.justify_center())
+            .when(!narrow, |d| d.overflow_hidden())
+            .when(left && !narrow, |s| s.justify_center())
             .child(art)
             .child(
                 col()
@@ -425,7 +484,7 @@ impl Music {
                 .gap_0()
                 .pt(r(12.))
                 .pb(r(6.))
-                .px(r(13.))
+                .px(r(if self.width() <= 400. { 13. } else { 12. }))
                 .child(song.w_full().h(r(34.)).flex_shrink_0())
                 .child(controls.h(r(34.)).when(left, |d| d.self_start().ml(r(30.))))
                 .child(extras.h(r(34.)).self_end());

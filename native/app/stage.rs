@@ -103,6 +103,18 @@ impl Music {
         }));
     }
     fn debug_panel(&self, cx: &Cx) -> Stateful<Div> {
+        let timestamp_action = |d: Stateful<Div>, disabled: bool| {
+            let d = d
+                .px(r(8.))
+                .py(r(4.))
+                .rounded(r(4.))
+                .border_1()
+                .border_color(white().opacity(0.2))
+                .when(disabled, |d| d.opacity(0.45).cursor_default());
+            animate(d, false, move |d, f| {
+                d.bg(white().opacity(if disabled { 0.1 } else { 0.1 + 0.1 * f.hover }))
+            })
+        };
         col()
             .id("debug")
             .absolute()
@@ -150,7 +162,7 @@ impl Music {
                         .flex_shrink(1.)
                         .when(value == "none", |d| d.opacity(0.4))
                         .when(key == "video source", |d| d.text_color(rgb(0xff66aa)))
-                        .hover(|s| s.underline())
+                        .hover(|s| s.underline().text_color(rgb(0xffd7e9)))
                         .child(div().truncate().child(value.clone())),
                     )
             }))
@@ -176,8 +188,7 @@ impl Music {
                                 s.position % 60.
                             ))
                         })
-                        .p(r(5.))
-                        .bg(rgba(0xffffff1a))
+                        .map(|d| timestamp_action(d, false))
                         .child("Add timestamp"),
                     )
                     .child(
@@ -186,9 +197,7 @@ impl Music {
                                 s.copy_debug("timestamps".into(), s.timestamps.join("\n"), cx)
                             }
                         })
-                        .p(r(5.))
-                        .bg(rgba(0xffffff1a))
-                        .when(self.timestamps.is_empty(), |d| d.opacity(0.45))
+                        .map(|d| timestamp_action(d, self.timestamps.is_empty()))
                         .child(
                             if self.copied.as_deref() == Some("timestamps") {
                                 "Copied"
@@ -199,19 +208,18 @@ impl Music {
                     )
                     .child(
                         button("clear-times", cx, |s, _, _| s.timestamps.clear())
-                            .p(r(5.))
-                            .bg(rgba(0xffffff1a))
-                            .when(self.timestamps.is_empty(), |d| d.opacity(0.45))
+                            .map(|d| timestamp_action(d, self.timestamps.is_empty()))
                             .child("Clear"),
                     ),
             )
     }
+    pub(super) fn caption_edge(&self) -> f32 {
+        if self.fullscreen { 22. } else { 16. }
+    }
+
     fn caption(&self, cx: &Cx) -> Div {
         let pos = &self.prefs.caption_position;
-        let offset = match self.drag {
-            Some(Drag::Caption { offset, .. }) => offset,
-            _ => None,
-        };
+        let motion = &self.motion.caption;
         let song = self.song();
         let title = song
             .map(|s| self.prefs.title(s))
@@ -237,18 +245,17 @@ impl Music {
         } else {
             (width * 0.03).clamp(25., 44.)
         };
-        let edge = if self.fullscreen { 22. } else { 16. };
+        let edge = self.caption_edge();
         col()
             .absolute()
             .inset_0()
             .p(r(edge))
-            .when(pos.contains("right"), |d| d.text_right().items_end())
-            .when(pos == "top-center" || pos == "bottom-center", |d| {
-                d.text_center().items_center()
-            })
             .when(pos.starts_with("bottom"), |d| {
-                d.justify_end()
-                    .when(self.fullscreen && !self.hidden, |d| d.pb(r(edge + 72.)))
+                d.justify_end().when(self.fullscreen, |d| {
+                    d.pb(r(
+                        edge + self.transport_height() * self.motion.transport.fraction
+                    ))
+                })
             })
             .when(pos == "left-center" || pos == "right-center", |d| {
                 d.justify_center()
@@ -256,13 +263,19 @@ impl Music {
             .child(
                 col()
                     .w_full()
-                    .cursor(CursorStyle::OpenHand)
-                    .when_some(offset, |d, p| {
-                        d.relative()
-                            .top(p.y)
-                            .left(p.x)
-                            .cursor(CursorStyle::ClosedHand)
-                            .opacity(0.92)
+                    .relative()
+                    .items_start()
+                    .when(pos.contains("right"), |d| d.text_right().items_end())
+                    .when(pos == "top-center" || pos == "bottom-center", |d| {
+                        d.text_center().items_center()
+                    })
+                    .top(motion.offset.y)
+                    .left(motion.offset.x)
+                    .opacity(motion.opacity)
+                    .cursor(if matches!(self.drag, Some(Drag::Caption { .. })) {
+                        CursorStyle::ClosedHand
+                    } else {
+                        CursorStyle::OpenHand
                     })
                     .on_mouse_down(
                         MouseButton::Left,
@@ -275,37 +288,44 @@ impl Music {
                         }),
                     )
                     .child(
-                        div()
-                            .font_weight(FontWeight::BLACK)
-                            .text_size(r(size))
-                            .line_height(r(size * 1.13))
-                            .mb(r(10.))
-                            .child(Tracked {
-                                text: title.to_owned().into(),
-                                spacing: -0.04,
-                                max_width: Some(
-                                    self.stage_bounds.get().size.width - px(edge * 2. * self.zoom),
-                                ),
+                        col()
+                            .relative()
+                            .max_w_full()
+                            .child(read_bounds(motion.bounds.clone()))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::BLACK)
+                                    .text_size(r(size))
+                                    .line_height(r(size * 1.13))
+                                    .mb(r(10.))
+                                    .child(Tracked {
+                                        text: title.to_owned().into(),
+                                        spacing: -0.04,
+                                        max_width: Some(
+                                            self.stage_bounds.get().size.width
+                                                - px(edge * 2. * self.zoom),
+                                        ),
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(0xd7c9dc))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .when(self.fullscreen, |d| {
+                                        d.text_size(r((width * 0.014).clamp(16., 21.)))
+                                    })
+                                    .line_height(r(24.))
+                                    .child(artist.to_owned()),
+                            )
+                            .when_some(song.filter(|s| !s.source.is_empty()), |d, s| {
+                                d.child(
+                                    div()
+                                        .mt(r(6.))
+                                        .text_color(rgb(0xb5a5bf))
+                                        .child(s.source.clone()),
+                                )
                             }),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(0xd7c9dc))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .when(self.fullscreen, |d| {
-                                d.text_size(r((width * 0.014).clamp(16., 21.)))
-                            })
-                            .line_height(r(24.))
-                            .child(artist.to_owned()),
-                    )
-                    .when_some(song.filter(|s| !s.source.is_empty()), |d, s| {
-                        d.child(
-                            div()
-                                .mt(r(6.))
-                                .text_color(rgb(0xb5a5bf))
-                                .child(s.source.clone()),
-                        )
-                    }),
+                    ),
             )
     }
     pub(super) fn stage(&mut self, w: &Window, cx: &Cx) -> Div {
@@ -313,8 +333,21 @@ impl Music {
         let p = &self.prefs;
         let b = self.stage_bounds.get();
         let scale = w.scale_factor();
+        // Keep the existing video texture during a panel slide. Reconfigure
+        // libmpv once the stage reaches its final size.
+        let moving = [
+            &self.motion.list,
+            &self.motion.settings,
+            &self.motion.transport,
+        ]
+        .iter()
+        .any(|m| m.fraction > 0. && m.fraction < 1.);
         let width = (f32::from(b.size.width) * scale).clamp(1., 4096.) as u32;
         let height = (f32::from(b.size.height) * scale).clamp(1., 4096.) as u32;
+        let (width, height) = match &self.view {
+            Some((w, h, ..)) if moving => (*w, *h),
+            _ => (width, height),
+        };
         let fft_size = if p.visualizer.enabled {
             p.visualizer.fft_size
         } else {
@@ -353,12 +386,10 @@ impl Music {
             .when(self.small(), |s| {
                 s.h(r(((self.height()
                     - 13.
-                    - if self.hidden || self.fullscreen {
+                    - if self.fullscreen {
                         0.
-                    } else if self.width() <= 520. {
-                        120.
                     } else {
-                        70.
+                        self.transport_height() * self.motion.transport.fraction
                     })
                     * 0.42
                     - 4.)
@@ -437,30 +468,32 @@ impl Music {
                     .opacity(if self.fullscreen { 0.4375 } else { 1. })
                     .child(grain()),
             )
-            .when(!self.small() && !self.prefs.sidebar_hidden, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .w(r(44.))
-                        .when(self.prefs.list_left, |d| {
-                            d.left_0().bg(gradient(
-                                90.,
-                                black().opacity(0.075),
-                                transparent_black(),
-                            ))
-                        })
-                        .when(!self.prefs.list_left, |d| {
-                            d.right_0().bg(gradient(
-                                270.,
-                                black().opacity(0.075),
-                                transparent_black(),
-                            ))
-                        }),
-                )
+            .when(!small, |d| {
+                let mut stage = d;
+                for (left, opacity) in [
+                    (p.list_left, self.motion.list.opacity),
+                    (!p.list_left, self.motion.settings.opacity),
+                ] {
+                    if opacity > 0. {
+                        stage = stage.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .w(r(44.))
+                                .when(left, |d| d.left_0())
+                                .when(!left, |d| d.right_0())
+                                .bg(gradient(
+                                    if left { 90. } else { 270. },
+                                    black().opacity(0.075 * opacity),
+                                    transparent_black(),
+                                )),
+                        );
+                    }
+                }
+                stage
             })
-            .when(!self.small() && !self.fullscreen && !self.hidden, |d| {
+            .when(!small && !full && self.motion.transport.opacity > 0., |d| {
                 d.child(
                     div()
                         .absolute()
@@ -468,7 +501,11 @@ impl Music {
                         .left_0()
                         .right_0()
                         .h(r(34.))
-                        .bg(gradient(0., black().opacity(0.055), transparent_black())),
+                        .bg(gradient(
+                            0.,
+                            black().opacity(0.055 * self.motion.transport.opacity),
+                            transparent_black(),
+                        )),
                 )
             })
             .when(p.dim > 0., |s| {

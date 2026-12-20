@@ -127,30 +127,65 @@ fn choice(
     t: Theme,
     cx: &Cx,
     action: impl Fn(&mut Music, &mut Window, &mut Cx) + 'static,
-) -> Stateful<Div> {
-    button(id, cx, action)
+) -> Control {
+    let d = button(id, cx, action)
         .h(r(40.))
         .min_w(r(52.))
         .px(r(12.))
-        .text_color(rgb(0x927e9e))
-        .bg(t.app)
+        .rounded(r(7.))
         .border_1()
-        .border_color(t.border)
-        .when(active, |s| {
-            s.text_color(t.pale)
-                .bg(t.accent.opacity(0.1))
-                .border_color(t.accent)
-        })
-        .hover(move |s| s.text_color(t.pale).border_color(t.accent))
-        .child(text)
+        .child(text);
+    animate(d, active, move |d, f| {
+        let fg = mix(rgb(0x927e9e).into(), t.pale, f.hover);
+        let bg = mix(t.deep, t.accent.opacity(0.06), f.hover);
+        d.text_color(mix(fg, t.text, f.selected))
+            .bg(mix(bg, t.accent.opacity(0.1), f.selected))
+            .border_color(mix(t.border, t.accent, f.selected.max(f.hover)))
+    })
 }
+
+fn slider_thumb(d: Stateful<Div>, t: Theme, fraction: f32) -> Control {
+    animate(d, false, move |d, f| {
+        let hot = f.hover.max(f.press);
+        let diameter = 16. * (1. + 0.12 * f.press);
+        let halo = diameter + 4. + 2. * hot;
+        d.child(
+            row().absolute().left(r(8.)).right(r(8.)).h_full().child(
+                row()
+                    .absolute()
+                    .left(relative(fraction))
+                    .ml(r(-halo * 0.5))
+                    .justify_center()
+                    .size(r(halo))
+                    .rounded_full()
+                    .bg(t.accent.opacity(0.20 + 0.04 * hot))
+                    .child(
+                        div()
+                            .size(r(diameter))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(t.deep)
+                            .bg(mix(t.pale, white(), hot))
+                            .shadow(vec![BoxShadow {
+                                inset: false,
+                                color: black().opacity(0.53 + 0.07 * hot),
+                                offset: point(px(0.), px(1.)),
+                                blur_radius: px(4. + hot),
+                                spread_radius: px(0.),
+                            }]),
+                    ),
+            ),
+        )
+    })
+}
+
 fn action(
     label: &'static str,
     symbol: &str,
     cx: &Cx,
     f: impl Fn(&mut Music, &mut Window, &mut Cx) + 'static,
-) -> Stateful<Div> {
-    button(label, cx, f)
+) -> Control {
+    let d = button(label, cx, f)
         .flex_1()
         .min_w_0()
         .gap(r(8.))
@@ -158,13 +193,22 @@ fn action(
         .min_h(r(44.))
         .text_color(rgb(0xc0a8cd))
         .font_weight(FontWeight::EXTRA_BOLD)
-        .bg(rgba(0xffffff07))
+        .rounded(r(7.))
         .border_1()
         .border_color(rgba(0xffffff10))
-        .hover(|s| s.bg(rgba(0xffffff0d)))
         .when(!symbol.is_empty(), |s| s.child(glyph(symbol, 15.)))
-        .child(label)
+        .child(label);
+    animate(d, false, |d, f| {
+        d.bg(white().opacity((7. + 6. * f.hover) / 255.))
+    })
 }
+
+fn primary(d: Control, t: Theme) -> Control {
+    d.border_0()
+        .text_color(rgb(0x2c1424))
+        .colors(false, move |d, f| d.bg(mix(t.accent, t.bright, f.hover)))
+}
+
 impl Music {
     fn switch(
         &self,
@@ -209,10 +253,22 @@ impl Music {
             .px(r(10.))
             .h(r(40.))
             .border_1()
-            .border_color(t.border)
-            .bg(t.app)
+            .rounded(r(7.))
+            .gap(r(7.))
             .child(div().flex_1().truncate().child(choices(key)[index].1))
-            .child(glyph("ChevronDown", 14.)),
+            .map(|d| {
+                animate(d, self.popup == Some(Popup::Picker(key)), move |d, f| {
+                    let hot = f.hover.max(f.selected);
+                    d.text_color(mix(rgb(0xd8c8df).into(), t.text, hot))
+                        .border_color(mix(t.border, t.accent, hot))
+                        .bg(mix(t.deep, t.accent.opacity(0.06), hot))
+                        .child(chevron(
+                            14.,
+                            f.selected,
+                            mix(rgb(0x927e9e).into(), t.text, hot),
+                        ))
+                })
+            }),
         )
     }
     pub(super) fn picker_menu(&self, key: &'static str, cx: &Cx) -> Div {
@@ -282,18 +338,24 @@ impl Music {
         edit: Edit,
         cx: &Cx,
     ) -> AnyElement {
+        let width = if matches!(edit, Edit::Number(_)) {
+            82.
+        } else {
+            100.
+        };
         if self
             .editing
             .as_ref()
             .is_some_and(|(active, _)| active == &key)
         {
             return row()
-                .w(r(100.))
-                .px(r(6.))
-                .rounded(r(5.))
+                .w(r(width))
+                .h(r(40.))
+                .px(r(8.))
+                .rounded(r(6.))
                 .border_1()
                 .border_color(self.theme().accent)
-                .bg(self.theme().app)
+                .bg(self.theme().deep)
                 .child(self.editor.clone())
                 .into_any_element();
         }
@@ -307,17 +369,16 @@ impl Music {
                 input.focus(w, cx);
             });
         })
-        .min_w(r(82.))
+        .w(r(width))
         .h(r(40.))
         .justify_end()
         .px(r(8.))
         .border_1()
         .border_color(self.theme().border)
-        .bg(self.theme().app)
-        .text_color(rgb(0xd5bbdf))
+        .bg(self.theme().deep)
+        .text_color(rgb(0xeadff0))
         .font_weight(FontWeight::NORMAL)
         .cursor(CursorStyle::IBeam)
-        .hover(|d| d.bg(rgba(0xffffff0e)))
         .child(label)
         .into_any_element()
     }
@@ -339,13 +400,11 @@ impl Music {
         let slider_id = SharedString::from(format!("slider-{name}-{}", range.index));
         col()
             .flex_shrink_0()
-            .child(field(name.clone()).child(self.editable(
-                key.into(),
-                text,
-                unit,
-                Edit::Number(range),
-                cx,
-            )))
+            .child(
+                field(name.clone())
+                    .mt(r(if unit.is_empty() { 10. } else { 8. }))
+                    .child(self.editable(key.into(), text, unit, Edit::Number(range), cx)),
+            )
             .child(
                 row()
                     .id(slider_id)
@@ -369,23 +428,12 @@ impl Music {
                     )
                     .child(
                         div()
-                            .rounded_full()
                             .h(r(5.))
                             .w_full()
                             .bg(t.range)
-                            .child(div().w(relative(f)).h_full().rounded_full().bg(t.accent)),
+                            .child(div().w(relative(f)).h_full().bg(t.accent)),
                     )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(relative(f))
-                            .ml(r(-8.))
-                            .size(r(16.))
-                            .rounded_full()
-                            .border_2()
-                            .border_color(t.app)
-                            .bg(t.pale),
-                    ),
+                    .map(|d| slider_thumb(d, t, f)),
             )
     }
     pub(super) fn adjust(&mut self, range: RangeControl, f: f32, cx: &mut Cx) {
@@ -501,6 +549,7 @@ impl Music {
     fn general(&self, cx: &Cx) -> Div {
         let p = &self.prefs;
         let t = self.theme();
+        let folder = wrap_folder(&self.root.to_string_lossy());
         let mut panel = col()
             .gap(r(17.))
             .mt(r(12.))
@@ -512,18 +561,19 @@ impl Music {
                         field("Folder").child(
                             div()
                                 .w(r(170.))
+                                .h(r(14. + 21.6 * folder.lines().count() as f32))
                                 .px(r(8.))
                                 .py(r(6.))
                                 .border_1()
                                 .border_color(t.border)
                                 .rounded(r(6.))
-                                .bg(t.app)
+                                .bg(t.deep)
                                 .font_family(MONO)
                                 .line_height(r(21.6))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_right()
                                 .text_color(rgb(0xd5bbdf))
-                                .child(wrap_folder(&self.root.to_string_lossy())),
+                                .child(folder),
                         ),
                     )
                     .child(
@@ -534,8 +584,7 @@ impl Music {
                                 action("Choose folder", "FolderOpen", cx, |s, _, cx| {
                                     s.choose_folder(cx)
                                 })
-                                .bg(t.accent)
-                                .text_color(rgb(0x2c1424)),
+                                .map(|d| primary(d, t)),
                             )
                             .child(action("Refresh song list", "RefreshCw", cx, |s, _, cx| {
                                 if !s.loading {
@@ -657,25 +706,83 @@ impl Music {
                         ),
                     ),
             )
-            .child(div().text_color(rgb(0x9a85a6)).child(format!(
-                "{} songs    {} beatmaps    {} collections",
-                count(self.songs.len()),
-                count(self.beatmaps),
-                count(self.collections.len())
-            )))
+            .child(
+                row()
+                    .justify_around()
+                    .gap(r(8.))
+                    .border_y_1()
+                    .border_color(t.border)
+                    .my(r(7.))
+                    .py(r(20.))
+                    .children(
+                        [
+                            ("songs", self.songs.len()),
+                            ("beatmaps", self.beatmaps),
+                            ("collections", self.collections.len()),
+                        ]
+                        .map(|(label, total)| {
+                            col()
+                                .items_center()
+                                .gap(r(4.))
+                                .text_color(rgb(0x927c9f))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::BLACK)
+                                        .text_size(r(18.))
+                                        .line_height(r(25.))
+                                        .text_color(rgb(0xe6d5ee))
+                                        .child(count(total)),
+                                )
+                                .child(label)
+                        }),
+                    ),
+            )
             .child(
                 col().child(label("CACHE & SETTINGS", "Trash2")).child(
                     row()
-                        .gap(r(8.))
+                        .items_stretch()
+                        .gap(r(6.))
                         .mt(r(9.))
                         .child(action("Reset", "RefreshCw", cx, |s, w, cx| {
                             s.show_popup(Popup::Reset, w, cx)
                         }))
                         .child(
-                            action("Index cache", "Trash2", cx, |s, w, cx| {
-                                s.show_popup(Popup::Cache, w, cx)
+                            button("index-cache", cx, |s, w, cx| {
+                                if !s.loading {
+                                    s.show_popup(Popup::Cache, w, cx);
+                                }
                             })
-                            .child(format!("{:.1} MB", cache as f64 / 1048576.)),
+                            .aria_label("Clear index cache")
+                            .flex_1()
+                            .flex_col()
+                            .gap(r(2.))
+                            .py(r(7.))
+                            .border_1()
+                            .rounded(r(7.))
+                            .when(self.loading, |d| d.opacity(0.35).cursor_default())
+                            .child(
+                                div()
+                                    .text_color(rgb(0xffd0dc))
+                                    .font_weight(FontWeight::EXTRA_BOLD)
+                                    .child("Index cache"),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(0xe4a5b7))
+                                    .child(crate::debug::file_size(cache)),
+                            )
+                            .map(|d| {
+                                let disabled = self.loading;
+                                animate(d, false, move |d, f| {
+                                    let hover = if disabled { 0. } else { f.hover };
+                                    d.bg(mix(rgb(0x3a1c2b).into(), rgb(0x472031).into(), hover))
+                                        .border_color(mix(
+                                            rgb(0xbd3f60).into(),
+                                            rgb(0xd45172).into(),
+                                            hover,
+                                        ))
+                                })
+                            }),
                         ),
                 ),
             )
@@ -689,7 +796,8 @@ impl Music {
             .bg(t.list)
             .flex_shrink_0()
             .border_color(t.border)
-            .border_r_1()
+            .when(self.prefs.list_left, |d| d.border_l_1())
+            .when(!self.prefs.list_left, |d| d.border_r_1())
             .w(r(self.panel_width(false, self.prefs.settings_width)))
             .when(self.small(), |d| {
                 d.absolute()
@@ -704,6 +812,9 @@ impl Music {
             })
             .p(r(14.))
             .pb(r(18.))
+            .when(self.small(), |d| {
+                d.px(r(13.)).pt(r(12.)).pb(r(16.)).border_1()
+            })
             .text_color(rgb(0xeaddf0))
             .child(
                 row()
@@ -745,6 +856,7 @@ impl Music {
             .child(
                 div()
                     .relative()
+                    .ml(r(-5.))
                     .flex_1()
                     .min_h_0()
                     .child(
@@ -759,6 +871,7 @@ impl Music {
                             .flex_1()
                             .overflow_y_scroll()
                             .track_scroll(&self.settings_scroll[vis as usize])
+                            .pl(r(5.))
                             .pr(r(15.))
                             .child(if vis {
                                 self.visual_settings(cx)

@@ -130,6 +130,7 @@ try {
       "--nocapture",
       "render_fixture",
       "interact_with_player",
+      "control_feedback_and_panel_motion",
       "electron_fixture_import",
     ],
     {

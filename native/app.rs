@@ -3,6 +3,8 @@ mod import;
 pub use import::Startup;
 mod list;
 mod menus;
+mod motion;
+use motion::{Control, animate, mix};
 mod settings;
 mod stage;
 mod style;
@@ -79,6 +81,7 @@ pub struct Music {
     editing: Option<(SharedString, settings::Edit)>,
     color_draft: Option<settings::ColorDraft>,
     settings_scroll: [ScrollHandle; 2],
+    shortcuts_scroll: ScrollHandle,
     cache_bytes: u64,
     transfer_notice: [Option<String>; 2],
     filter_text: String,
@@ -100,6 +103,7 @@ pub struct Music {
     auto_hide: bool,
     activity: Instant,
     hidden: bool,
+    motion: motion::Layout,
     prefs: Preferences,
     config: Option<PathBuf>,
     cache: PathBuf,
@@ -244,6 +248,7 @@ impl Music {
             editing: None,
             color_draft: None,
             settings_scroll: Default::default(),
+            shortcuts_scroll: Default::default(),
             cache_bytes: 0,
             transfer_notice: Default::default(),
             filter_text: String::new(),
@@ -265,6 +270,7 @@ impl Music {
             auto_hide: false,
             activity: Instant::now(),
             hidden: false,
+            motion: Default::default(),
             prefs,
             config,
             cache,

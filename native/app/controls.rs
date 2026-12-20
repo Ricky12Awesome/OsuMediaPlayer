@@ -23,6 +23,7 @@ pub(super) fn col() -> Div {
 struct Glyph {
     name: SharedString,
     n: f32,
+    transform: Transformation,
 }
 impl RenderOnce for Glyph {
     fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
@@ -31,12 +32,14 @@ impl RenderOnce for Glyph {
             .size(r(self.n))
             .flex_shrink_0()
             .text_color(w.text_style().color)
+            .with_transformation(self.transform)
     }
 }
 pub(super) fn glyph(name: &str, n: f32) -> impl IntoElement {
     Glyph {
         name: format!("{name}.svg").into(),
         n,
+        transform: Transformation::default(),
     }
 }
 pub(super) fn gradient(angle: f32, a: Hsla, b: Hsla) -> Background {
@@ -95,7 +98,6 @@ pub(super) fn button(
         .cursor_pointer()
         .flex_shrink_0()
         .rounded(r(6.))
-        .active(|s| s.opacity(0.76))
         .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
             cx.stop_propagation();
             this.anchor = e.position();
@@ -111,7 +113,7 @@ pub(super) fn icon(
     n: f32,
     cx: &Cx,
     action: impl Fn(&mut Music, &mut Window, &mut Cx) + 'static,
-) -> Stateful<Div> {
+) -> Control {
     let label = match name {
         "Shuffle" => "Shuffle",
         "SkipBack" => "Previous song",
@@ -135,13 +137,23 @@ pub(super) fn icon(
         _ => name,
     }
     .to_owned();
-    button(id, cx, action)
+    let path = SharedString::from(format!("{name}.svg"));
+    let d = button(id, cx, action)
         .aria_label(label.clone())
         .tooltip(hint(label))
         .size(r(31.))
-        .text_color(rgb(0x9690a3))
-        .hover(|s| s.bg(rgba(0xffffff09)).text_color(white()))
-        .child(glyph(name, n))
+        .text_color(rgb(0x9690a3));
+    animate(d, false, move |mut d, f| {
+        let base = d.text_style().color.unwrap_or(white());
+        let scale = 1. - 0.04 * f.press;
+        d.bg(white().opacity(f.hover * 9. / 255.))
+            .text_color(mix(base, white(), f.hover))
+            .child(Glyph {
+                name: path,
+                n,
+                transform: Transformation::scale(size(scale, scale)),
+            })
+    })
 }
 pub(super) fn tab(
     label: &'static str,
@@ -150,8 +162,8 @@ pub(super) fn tab(
     t: Theme,
     cx: &Cx,
     action: impl Fn(&mut Music, &mut Window, &mut Cx) + 'static,
-) -> Stateful<Div> {
-    button(label, cx, action)
+) -> Control {
+    let d = button(label, cx, action)
         .relative()
         .rounded_none()
         .h(r(47.))
@@ -163,7 +175,6 @@ pub(super) fn tab(
         } else {
             rgb(0x8e809d).into()
         })
-        .hover(move |s| s.text_color(t.pale))
         .when(!symbol.is_empty(), |s| s.child(glyph(symbol, 15.)))
         .child(label)
         .when(active, |s| {
@@ -178,13 +189,26 @@ pub(super) fn tab(
                     .bg(t.accent)
                     .shadow(vec![BoxShadow {
                         inset: false,
-                        color: t.accent.opacity(0.46),
+                        color: t.accent.opacity(0.4),
                         offset: point(px(0.), px(0.)),
-                        blur_radius: px(9.),
+                        blur_radius: px(5.),
                         spread_radius: px(0.),
                     }]),
             )
-        })
+        });
+    animate(d, active, move |d, f| {
+        let normal = mix(rgb(0x8e809d).into(), t.pale, f.hover);
+        d.text_color(mix(normal, t.accent, f.selected))
+    })
+}
+
+pub(super) fn chevron(n: f32, open: f32, color: Hsla) -> impl IntoElement {
+    svg()
+        .path("ChevronDown.svg")
+        .size(r(n))
+        .flex_shrink_0()
+        .text_color(color)
+        .with_transformation(Transformation::rotate(radians(open * std::f32::consts::PI)))
 }
 
 pub(super) fn read_bounds(cell: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
@@ -195,6 +219,12 @@ pub(super) fn read_bounds(cell: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
 }
 pub(super) fn ratio(b: Bounds<Pixels>, x: Pixels) -> f32 {
     ((x - b.left()) / b.size.width.max(px(1.))).clamp(0., 1.)
+}
+
+// The thumb center travels between two inset endpoints, just like an HTML range input.
+pub(super) fn slider_ratio(b: Bounds<Pixels>, x: Pixels, diameter: f32, zoom: f32) -> f32 {
+    let width = px(diameter * zoom).min(b.size.width);
+    ((x - b.left() - width / 2.) / (b.size.width - width).max(px(1.))).clamp(0., 1.)
 }
 
 impl Music {
@@ -222,7 +252,7 @@ impl Music {
         let (min, max) = if list { (466., 720.) } else { (416., 520.) };
         preferred.clamp(min, (self.width() - 367. - other).clamp(min, max))
     }
-    fn divider(&self, list: bool, cx: &Cx) -> Stateful<Div> {
+    fn divider(&self, list: bool, cx: &Cx) -> Control {
         let t = self.theme();
         row()
             .id(if list {
@@ -230,7 +260,6 @@ impl Music {
             } else {
                 "tools-divider"
             })
-            .group("divider")
             .w(r(7.))
             .h_full()
             .flex_shrink_0()
@@ -244,15 +273,55 @@ impl Music {
                     cx.notify();
                 }),
             )
-            .child(
-                div()
-                    .h(r(46.))
-                    .w(r(3.))
-                    .rounded_full()
-                    .bg(rgba(0xffffff1c))
-                    .group_hover("divider", move |s| s.h(r(68.)).bg(t.accent)),
-            )
+            .map(|d| {
+                animate(d, false, move |d, f| {
+                    let hot = f.hover.max(f.press);
+                    d.child(
+                        div()
+                            .h(r(46. + hot * 22.))
+                            .w(r(3.))
+                            .rounded_full()
+                            .bg(mix(rgba(0xffffff1c).into(), t.accent, hot))
+                            .shadow(vec![BoxShadow {
+                                inset: false,
+                                color: t.accent.opacity(0.32 * hot),
+                                offset: point(px(0.), px(0.)),
+                                blur_radius: px(7.),
+                                spread_radius: px(0.),
+                            }]),
+                    )
+                })
+            })
     }
+
+    fn side_panel(&self, list: bool, w: &Window, cx: &Cx) -> Div {
+        let left = list == self.prefs.list_left;
+        let (panel, motion, width) = if list {
+            (self.list(w, cx), &self.motion.list, self.prefs.list_width)
+        } else {
+            (
+                self.settings(cx),
+                &self.motion.settings,
+                self.prefs.settings_width,
+            )
+        };
+        // Slide a full-size panel through a clipping viewport so text, rows and
+        // scrollbars keep their geometry while the stage expands or contracts.
+        let width = (self.panel_width(list, width) + 7.) * motion.fraction;
+        div()
+            .flex()
+            .items_stretch()
+            .h_full()
+            .w(r(width))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .opacity(motion.opacity)
+            .when(left, |d| d.justify_end())
+            .when(!left, |d| d.child(self.divider(list, cx)))
+            .child(panel)
+            .when(left, |d| d.child(self.divider(list, cx)))
+    }
+
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         let k = &e.keystroke;
         let ctrl = k.modifiers.control || k.modifiers.platform;
@@ -404,9 +473,16 @@ impl Music {
                     self.prefs.settings_width = self.panel_width(false, width);
                 }
             }
-            Drag::Seek => self.preview = Some((p.x / self.viewport.width).clamp(0., 1.)),
+            Drag::Seek => {
+                self.preview = Some(slider_ratio(
+                    Bounds::new(point(px(0.), px(0.)), self.viewport),
+                    p.x,
+                    8.,
+                    self.zoom,
+                ))
+            }
             Drag::Volume(b) => {
-                self.prefs.volume = ratio(b, p.x) as f64;
+                self.prefs.volume = slider_ratio(b, p.x, 6., self.zoom) as f64;
                 self.prefs.muted = false;
                 self.apply_volume();
             }
@@ -420,8 +496,10 @@ impl Music {
                     });
                 }
             }
-            Drag::Value(b, range) => self.adjust(range, ratio(b, p.x), cx),
-            Drag::Color(b, i, channel) => self.adjust_color(i, channel, ratio(b, p.x)),
+            Drag::Value(b, range) => self.adjust(range, slider_ratio(b, p.x, 16., self.zoom), cx),
+            Drag::Color(b, i, channel) => {
+                self.adjust_color(i, channel, slider_ratio(b, p.x, 16., self.zoom))
+            }
         }
         cx.notify();
     }
@@ -435,7 +513,20 @@ impl Music {
                 let b = self.stage_bounds.get();
                 let x = ratio(b, e.position.x);
                 let y = ((e.position.y - b.top()) / b.size.height.max(px(1.))).clamp(0., 1.);
-                self.prefs.caption_position = nearest_caption(x, y).into();
+                let (position, ax, ay) = nearest_caption(x, y);
+                let size = self.motion.caption.bounds.get().size;
+                let edge = px(self.caption_edge() * self.zoom);
+                let bottom = if self.fullscreen && ay == 1. {
+                    px(self.transport_height() * self.motion.transport.fraction * self.zoom)
+                } else {
+                    px(0.)
+                };
+                let origin = point(
+                    b.left() + edge + (b.size.width - edge * 2. - size.width) * ax,
+                    b.top() + edge + (b.size.height - edge * 2. - size.height) * ay - bottom,
+                );
+                self.motion.caption.settle(origin, cx);
+                self.prefs.caption_position = position.into();
             }
             self.drag = None;
             if matches!(drag, Drag::Seek)
@@ -447,7 +538,7 @@ impl Music {
         }
     }
 }
-fn nearest_caption(x: f32, y: f32) -> &'static str {
+fn nearest_caption(x: f32, y: f32) -> (&'static str, f32, f32) {
     [
         ("top-left", 0., 0.),
         ("top-center", 0.5, 0.),
@@ -459,10 +550,11 @@ fn nearest_caption(x: f32, y: f32) -> &'static str {
         ("left-center", 0., 0.5),
     ]
     .into_iter()
-    .map(|(name, ax, ay)| (name, (x - ax).powi(2) + (y - ay).powi(2)))
-    .min_by(|a, b| a.1.total_cmp(&b.1))
+    .min_by(|(_, ax, ay), (_, bx, by)| {
+        let distance = |a: f32, b: f32| (x - a).powi(2) + (y - b).powi(2);
+        distance(*ax, *ay).total_cmp(&distance(*bx, *by))
+    })
     .unwrap()
-    .0
 }
 
 impl Render for Music {
@@ -473,8 +565,14 @@ impl Render for Music {
         let t = self.theme();
         let small = self.small();
         let left = self.prefs.list_left;
-        let show_list = small || !self.prefs.sidebar_hidden;
-        let tools = self.prefs.settings_open;
+        self.update_motion(w, cx);
+        let show_list = self.motion.list.fraction > 0.;
+        let tools = self.motion.settings.fraction > 0.;
+        let (show_left, show_right) = if left {
+            (show_list, tools)
+        } else {
+            (tools, show_list)
+        };
         let mut work = div()
             .relative()
             .flex()
@@ -488,30 +586,23 @@ impl Render for Music {
                     .pt(r(13.))
                     .px(r(if self.width() <= 400. { 13. } else { 20. }))
             });
-        if show_list && left && !small {
-            work = work.child(self.list(w, cx)).child(self.divider(true, cx));
-        }
-        if tools && !left && !small {
-            work = work
-                .child(
-                    self.settings(cx)
-                        .with_animation("settings-in", fade(180), |d, f| d.opacity(f)),
-                )
-                .child(self.divider(false, cx));
+        if !small && show_left {
+            work = work.child(self.side_panel(left, w, cx));
         }
         work = work.child(self.stage(w, cx));
-        if show_list && (!left || small) {
-            work = work
-                .when(!small, |s| s.child(self.divider(true, cx)))
-                .child(self.list(w, cx));
-        }
-        if tools && (left || small) {
-            work = work
-                .when(!small, |s| s.child(self.divider(false, cx)))
-                .child(
+        if small {
+            work = work.child(self.list(w, cx));
+            if tools {
+                let inset = 13. - 24. * (1. - self.motion.settings.fraction);
+                work = work.child(
                     self.settings(cx)
-                        .with_animation("settings-in", fade(180), |d, f| d.opacity(f)),
+                        .opacity(self.motion.settings.opacity)
+                        .when(left, |d| d.right(r(inset)))
+                        .when(!left, |d| d.left(r(inset))),
                 );
+            }
+        } else if show_right {
+            work = work.child(self.side_panel(!left, w, cx));
         }
         let mut root = col()
             .id("player")
@@ -531,10 +622,16 @@ impl Render for Music {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
             .child(work);
-        if !self.hidden {
-            root = root.child(self.transport(cx).when(self.fullscreen, |d| {
-                d.absolute().bottom_0().left_0().right_0().occlude()
-            }));
+        if self.motion.transport.fraction > 0. {
+            let hidden = r(self.transport_height() * (self.motion.transport.fraction - 1.));
+            root = root.child(
+                self.transport(cx)
+                    .opacity(self.motion.transport.opacity)
+                    .when(!self.fullscreen, |d| d.mb(hidden))
+                    .when(self.fullscreen, |d| {
+                        d.absolute().bottom(hidden).left_0().right_0().occlude()
+                    }),
+            );
         }
         if let Some(message) = &self.error {
             root = root.child(
@@ -552,15 +649,27 @@ impl Render for Music {
         }
         if self.zoom_until.is_some() {
             root = root.child(
-                div()
+                row()
                     .absolute()
-                    .top(r(14.))
-                    .right(r(14.))
-                    .rounded(r(8.))
-                    .bg(t.muted)
-                    .p(r(10.))
-                    .child(format!("Zoom {:.0}%", 100. * self.zoom))
-                    .with_animation("zoom-in", fade(160), |d, f| d.opacity(f)),
+                    .left_0()
+                    .right_0()
+                    .justify_center()
+                    .child(
+                        div()
+                            .rounded_full()
+                            .bg(t.muted)
+                            .border_1()
+                            .border_color(t.border)
+                            .text_color(rgb(0xf8e9f4))
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .px(r(12.))
+                            .py(r(8.))
+                            .shadow_lg()
+                            .child(format!("Zoom {:.0}%", 100. * self.zoom)),
+                    )
+                    .with_animation("zoom-in", fade(160), |d, f| {
+                        d.opacity(f).top(r(13. + f * 5.))
+                    }),
             );
         }
         if let Some(menu) = self.popup {
@@ -571,7 +680,10 @@ impl Render for Music {
                 } else {
                     140
                 }),
-                |d, f| d.opacity(f),
+                move |d, f| {
+                    d.opacity(f)
+                        .when(matches!(menu, Popup::Song(_)), |d| d.mt(r(-3. * (1. - f))))
+                },
             ));
         }
         root

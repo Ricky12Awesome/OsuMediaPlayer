@@ -276,6 +276,58 @@ fn key(cx: &mut Headless, win: WindowHandle<Music>, key: &'static str) {
     );
 }
 
+fn drag_caption(
+    cx: &mut Headless,
+    win: WindowHandle<Music>,
+) -> anyhow::Result<gpui::Point<gpui::Pixels>> {
+    use MouseButton::Left;
+    dispatch(
+        cx,
+        win,
+        MouseDownEvent {
+            position: point(px(100.), px(40.)),
+            button: Left,
+            click_count: 1,
+            ..Default::default()
+        },
+    );
+    let destination = point(px(920.), px(410.));
+    dispatch(
+        cx,
+        win,
+        MouseMoveEvent {
+            position: destination,
+            pressed_button: Some(Left),
+            ..Default::default()
+        },
+    );
+    win.update(cx, |s, _, _| {
+        assert!(matches!(
+            s.drag,
+            Some(super::Drag::Caption {
+                offset: Some(_),
+                ..
+            })
+        ));
+        assert_eq!(s.prefs.caption_position, "top-left");
+    })?;
+    let dragged = win.update(cx, |s, _, _| s.motion.caption.bounds.get().origin)?;
+    dispatch(
+        cx,
+        win,
+        MouseUpEvent {
+            position: destination,
+            button: Left,
+            click_count: 1,
+            ..Default::default()
+        },
+    );
+    win.update(cx, |s, _, _| {
+        assert_eq!(s.prefs.caption_position, "right-center")
+    })?;
+    Ok(dragged)
+}
+
 #[test]
 #[ignore = "requires the synthetic library"]
 fn interact_with_player() -> anyhow::Result<()> {
@@ -309,49 +361,7 @@ fn interact_with_player() -> anyhow::Result<()> {
     win.update(&mut cx, |s, _, _| {
         assert_eq!(s.prefs.caption_position, "top-left")
     })?;
-    dispatch(
-        &mut cx,
-        win,
-        MouseDownEvent {
-            position: point(px(100.), px(40.)),
-            button: Left,
-            click_count: 1,
-            ..Default::default()
-        },
-    );
-    let destination = point(px(920.), px(410.));
-    dispatch(
-        &mut cx,
-        win,
-        MouseMoveEvent {
-            position: destination,
-            pressed_button: Some(Left),
-            ..Default::default()
-        },
-    );
-    win.update(&mut cx, |s, _, _| {
-        assert!(matches!(
-            s.drag,
-            Some(super::Drag::Caption {
-                offset: Some(_),
-                ..
-            })
-        ));
-        assert_eq!(s.prefs.caption_position, "top-left");
-    })?;
-    dispatch(
-        &mut cx,
-        win,
-        MouseUpEvent {
-            position: destination,
-            button: Left,
-            click_count: 1,
-            ..Default::default()
-        },
-    );
-    win.update(&mut cx, |s, _, _| {
-        assert_eq!(s.prefs.caption_position, "right-center")
-    })?;
+    drag_caption(&mut cx, win)?;
     click(&mut cx, win, 1038., 145., Left);
     win.update(&mut cx, |s, _, _| {
         assert_eq!(s.popup, Some(Popup::Tags));
@@ -436,6 +446,164 @@ fn interact_with_player() -> anyhow::Result<()> {
         assert_eq!(s.order.len(), 1);
         assert_eq!(s.songs[s.order[0]].title, "Azure Orbit");
         assert_eq!(s.song().unwrap().title, "Emerald Current");
+    })?;
+    Ok(())
+}
+
+#[test]
+fn slider_input_follows_thumb_centers_at_every_zoom() {
+    for diameter in [6., 8., 16.] {
+        for zoom in [0.75, 1., 1.25, 2.] {
+            let bounds = gpui::Bounds::new(
+                point(px(17.), px(10.)),
+                size(px(200. * zoom), px(24. * zoom)),
+            );
+            let ratio = |x| super::slider_ratio(bounds, x, diameter, zoom);
+            let inset = px(diameter * zoom / 2.);
+            assert_eq!(ratio(bounds.left() - px(1.)), 0.);
+            assert_eq!(ratio(bounds.left() + inset), 0.);
+            assert_eq!(ratio(bounds.center().x), 0.5);
+            assert_eq!(ratio(bounds.right() - inset), 1.);
+            assert_eq!(ratio(bounds.right() + px(1.)), 1.);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn control_feedback_and_panel_motion() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut startup = super::Startup::prepare(Options {
+        library: Some(std::path::absolute("tests/environment")?),
+        cache: Some(directory.path().into()),
+        headless: true,
+        mute: true,
+    });
+    startup.playback = None;
+    let mut cx = Headless::with_platform(
+        gpui_platform::current_text_system(),
+        Arc::new(crate::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        crate::init(cx);
+        cx.set_reduce_motion(false);
+    });
+    let win = cx.open_window(size(px(1440.), px(920.)), |w, cx| {
+        cx.new(|cx| Music::new(w, cx, startup))
+    })?;
+    cx.simulate_window_scale_factor_change(win.into(), 1.);
+    wait_for_library(&mut cx, win);
+    win.update(&mut cx, |s, _, cx| {
+        s.prefs.dynamic = false;
+        cx.notify();
+    })?;
+    let advance = |cx: &mut Headless, ms| {
+        cx.advance_clock(std::time::Duration::from_millis(ms));
+        draw(cx, win);
+    };
+    let move_pointer = |cx: &mut Headless, x, y| {
+        dispatch(
+            cx,
+            win,
+            MouseMoveEvent {
+                position: point(px(x), px(y)),
+                ..Default::default()
+            },
+        );
+    };
+    let rgb = |pixels: &[u8], x: usize, y: usize| [2, 1, 0].map(|i| pixels[4 * (y * 1440 + x) + i]);
+    // Sample the colored area to the left of the white play glyph.
+    let play = |cx: &mut Headless| {
+        let shot = cx.capture_screenshot(win.into()).unwrap();
+        rgb(&shot.into_bytes(), 708, 887)
+    };
+    draw(&mut cx, win);
+    advance(&mut cx, 300);
+    let normal = play(&mut cx);
+    assert_eq!(normal, [255, 102, 170]);
+    move_pointer(&mut cx, 720., 887.);
+    advance(&mut cx, 50);
+    let during = play(&mut cx);
+    advance(&mut cx, 150);
+    let hover = play(&mut cx);
+    assert_eq!(hover, [255, 133, 187]);
+    assert!(normal[1] < during[1] && during[1] < hover[1], "{during:?}");
+    move_pointer(&mut cx, 800., 500.);
+    advance(&mut cx, 200);
+    assert_eq!(play(&mut cx), normal);
+
+    let dragged = drag_caption(&mut cx, win)?;
+    let caption = |cx: &mut Headless| win.update(cx, |s, _, _| s.motion.caption.bounds.get());
+    let released = caption(&mut cx)?.origin;
+    assert_eq!(released.x, dragged.x);
+    // Centering an odd-height block can round to an adjacent pixel.
+    assert!((released.y - dragged.y).abs() <= px(1.));
+    advance(&mut cx, 48);
+    let during = caption(&mut cx)?;
+    advance(&mut cx, 240);
+    let settled = caption(&mut cx)?;
+    assert!(settled.left() < during.left() && during.left() < dragged.x);
+    assert_eq!(settled.right(), px(951.));
+
+    win.update(&mut cx, |s, _, cx| {
+        s.prefs.settings_open = true;
+        s.settings_visualizer = true;
+        cx.notify();
+    })?;
+    draw(&mut cx, win);
+    advance(&mut cx, 70);
+    win.update(&mut cx, |s, _, _| {
+        let width = s.stage_bounds.get().size.width;
+        assert!(width > px(544.) && width < px(967.), "{width:?}");
+    })?;
+    advance(&mut cx, 250);
+    win.update(&mut cx, |s, _, _| {
+        assert_eq!(s.stage_bounds.get().size.width, px(544.));
+    })?;
+
+    // The thumb has a 12px colored center and a 2px border on each side.
+    // Check both halves of the circle even when clicking beyond its center.
+    for (x, center, bars) in [(14.5, 22, 8), (385., 378, 256)] {
+        click(&mut cx, win, x, 401., MouseButton::Left);
+        move_pointer(&mut cx, 800., 500.);
+        advance(&mut cx, 200);
+        win.update(&mut cx, |s, _, _| {
+            assert_eq!(s.prefs.visualizer.bar_count, bars);
+        })?;
+        let shot = cx.capture_screenshot(win.into())?.into_bytes();
+        for x in center - 4..=center + 4 {
+            assert_eq!(rgb(&shot, x, 401), [255, 179, 213], "x = {x}");
+        }
+    }
+    let hide = |cx: &mut Headless, hide| {
+        win.update(cx, |s, _, cx| {
+            s.prefs.sidebar_hidden = hide;
+            s.hidden = hide;
+            cx.notify();
+        })
+        .unwrap();
+        draw(cx, win);
+    };
+    let stage = |cx: &mut Headless| win.update(cx, |s, _, _| s.stage_bounds.get().size);
+    let open = stage(&mut cx)?;
+    hide(&mut cx, true);
+    advance(&mut cx, 80);
+    let closing = stage(&mut cx)?;
+    assert!(closing.width > open.width && closing.height > open.height);
+    hide(&mut cx, false);
+    assert_eq!(stage(&mut cx)?, closing);
+    advance(&mut cx, 300);
+    assert_eq!(stage(&mut cx)?, open);
+
+    cx.update(|cx| cx.set_reduce_motion(true));
+    win.update(&mut cx, |s, _, cx| {
+        s.prefs.settings_open = false;
+        cx.notify();
+    })?;
+    draw(&mut cx, win);
+    win.update(&mut cx, |s, _, _| {
+        assert_eq!(s.stage_bounds.get().size.width, px(967.));
     })?;
     Ok(())
 }

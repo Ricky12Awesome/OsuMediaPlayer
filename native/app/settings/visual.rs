@@ -363,33 +363,28 @@ impl Music {
                             row().children((0..6).map(|j| {
                                 div().flex_1().h_full().bg(gradient(
                                     90.,
-                                    hsla(j as f32 / 6., 1., 0.5, 1.),
-                                    hsla((j + 1) as f32 / 6., 1., 0.5, 1.),
+                                    hsla(j as f32 / 6., 1., 0.7, 1.),
+                                    hsla((j + 1) as f32 / 6., 1., 0.7, 1.),
                                 ))
                             }))
                         } else if i == 1 {
-                            div().bg(gradient(90., white(), hue))
+                            div().bg(gradient(90., rgb(0x808080).into(), hue))
                         } else {
                             div().bg(gradient(90., black(), hsv_color([hsv[0], hsv[1], 1.])))
                         };
                         col().child(key).child(
                             row()
+                                .id(("color-slider", i))
+                                .role(Role::Slider)
+                                .aria_label(key)
+                                .aria_numeric_value(hsv[i] as f64)
+                                .aria_min_numeric_value(0.)
+                                .aria_max_numeric_value(1.)
                                 .relative()
                                 .h(r(24.))
                                 .cursor_pointer()
                                 .child(read_bounds(b.clone()))
                                 .child(strip.w_full().h(r(8.)).rounded_full().overflow_hidden())
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(relative(hsv[i]))
-                                        .ml(r(-7.))
-                                        .rounded_full()
-                                        .size(r(15.))
-                                        .border_2()
-                                        .border_color(white())
-                                        .bg(draft.color()),
-                                )
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |s, e: &MouseDownEvent, w, cx| {
@@ -398,7 +393,8 @@ impl Music {
                                         s.drag = Some(Drag::Color(b.get(), index, i));
                                         s.pointer(e.position, cx);
                                     }),
-                                ),
+                                )
+                                .map(|d| slider_thumb(d, t, hsv[i])),
                         )
                     }),
             )
@@ -417,8 +413,7 @@ impl Music {
                     }))
                     .child(
                         action("Apply", "", cx, |s, _, cx| s.finish_color(true, cx))
-                            .bg(t.accent)
-                            .text_color(rgb(0x2c1424)),
+                            .map(|d| primary(d, t)),
                     ),
             )
     }

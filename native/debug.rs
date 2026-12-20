@@ -136,7 +136,7 @@ fn resolution_text(resolution: Option<(u32, u32)>, fps: Option<f64>) -> String {
     value
 }
 
-fn file_size(bytes: u64) -> String {
+pub(crate) fn file_size(bytes: u64) -> String {
     let units = ["B", "KB", "MB", "GB", "TB"];
     let mut amount = bytes as f64;
     let mut unit = 0;

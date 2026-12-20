@@ -28,21 +28,25 @@ pub(super) fn option(
     t: Theme,
     cx: &Cx,
     action: impl Fn(&mut Music, &mut Window, &mut Cx) + 'static,
-) -> Stateful<Div> {
-    button(id, cx, action)
+) -> Control {
+    let d = button(id, cx, action)
         .w_full()
         .justify_start()
         .gap(r(8.))
         .h(r(33.))
         .px(r(9.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(0xba9fc7))
-        .hover(move |s| s.bg(t.accent.opacity(0.1)).text_color(t.pale))
-        .when(active, |s| {
-            s.bg(t.accent.opacity(0.07)).text_color(t.bright)
-        })
         .child(div().flex_1().truncate().child(label.into()))
-        .when(active, |s| s.child(glyph("Check", 15.)))
+        .when(active, |s| {
+            s.child(div().text_color(t.accent).child(glyph("Check", 15.)))
+        });
+    animate(d, active, move |d, f| {
+        let normal = mix(rgb(0xba9fc7).into(), t.pale, f.hover);
+        let hover = (0.1 * f.hover).max(0.17 * f.press);
+        let selected = 0.05 + 0.13 * f.hover;
+        d.text_color(mix(normal, t.bright, f.selected))
+            .bg(t.accent.opacity(hover + (selected - hover) * f.selected))
+    })
 }
 
 impl Music {
@@ -69,6 +73,9 @@ impl Music {
         self.popup = Some(menu);
         self.submenu = None;
         self.filter_cursor = 0;
+        if menu == Popup::Shortcuts {
+            self.shortcuts_scroll.set_offset(point(px(0.), px(0.)));
+        }
         if let Popup::Color(i) = menu {
             self.start_color(i);
         }
@@ -316,9 +323,7 @@ impl Music {
                                             cx,
                                             move |s, w, cx| s.select_facet(Some(i), w, cx),
                                         )
-                                        .when(at + 1 == s.filter_cursor, |d| {
-                                            d.bg(t.accent.opacity(0.08))
-                                        })
+                                        .highlighted(at + 1 == s.filter_cursor)
                                         .child(count(*n))
                                     })
                                     .collect()
@@ -588,23 +593,28 @@ impl Music {
         } else {
             "Delete index cache?"
         };
-        let panel = col().gap(r(12.)).p(r(20.)).child(
-            row()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(r(23.))
-                        .line_height(r(29.))
-                        .font_weight(FontWeight::BLACK)
-                        .child(title),
-                )
-                .child(icon("close-dialog", "X", 20., cx, |s, _, _| s.popup = None)),
-        );
         if shortcuts {
-            return panel
+            return col()
+                .p(r(20.))
+                .child(
+                    row()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(r(23.))
+                                .line_height(r(29.))
+                                .font_weight(FontWeight::BLACK)
+                                .child(Tracked {
+                                    text: title.into(),
+                                    spacing: -0.03,
+                                    max_width: None,
+                                }),
+                        )
+                        .child(icon("close-dialog", "X", 20., cx, |s, _, _| s.popup = None)),
+                )
                 .flex_shrink_0()
                 .gap_0()
-                .child(div().h(r(23.)))
+                .child(div().h(r(24.)))
                 .children(KEYS.iter().map(|(name, key)| {
                     row()
                         .flex_shrink_0()
@@ -612,14 +622,16 @@ impl Music {
                         .justify_between()
                         .border_b_1()
                         .border_color(t.border)
-                        .text_color(rgb(0xba9fc7))
+                        .text_color(rgb(0xbca5c9))
                         .child(*name)
                         .child(
                             div()
-                                .bg(rgb(0x32263b))
-                                .text_color(rgb(0xdfb5d0))
-                                .px(r(8.))
-                                .py(r(5.))
+                                .bg(rgb(0x32263c))
+                                .text_color(rgb(0xd7afd1))
+                                .px(r(7.))
+                                .py(r(4.))
+                                .border_1()
+                                .border_color(rgba(0xffffff0b))
                                 .rounded(r(4.))
                                 .child(*key),
                         )
@@ -630,53 +642,110 @@ impl Music {
         } else {
             "The song list index will be rebuilt from your osu!lazer files the next time you refresh."
         };
-        panel.child(message).child(
-            row()
-                .justify_end()
-                .gap(r(12.))
-                .child(
-                    button("cancel", cx, |s, _, _| s.popup = None)
-                        .p(r(10.))
-                        .bg(t.option)
-                        .child("Cancel"),
-                )
-                .child(
-                    button("confirm", cx, move |s, w, cx| {
-                        s.popup = None;
-                        if reset {
-                            let video_change = !s.prefs.videos;
-                            s.prefs.reset();
-                            s.apply_volume();
-                            s.reload_art(cx);
-                            s.load_debug(cx);
-                            s.search.update(cx, |i, cx| i.reset(w, cx));
-                            s.query = Query {
-                                tag_all: true,
-                                ..Default::default()
-                            };
-                            s.requery(false, cx);
-                            if video_change {
-                                s.update_video(cx);
+        let symbol = if reset { "RefreshCw" } else { "Trash2" };
+        col()
+            .p(r(18.))
+            .gap(r(22.))
+            .child(
+                row()
+                    .items_start()
+                    .gap(r(13.))
+                    .child(
+                        row()
+                            .flex_shrink_0()
+                            .p(r(9.))
+                            .rounded(r(9.))
+                            .border_1()
+                            .border_color(rgba(0xef779155))
+                            .bg(rgba(0xbd3f6030))
+                            .text_color(rgb(0xffb5c5))
+                            .child(glyph(symbol, 19.)),
+                    )
+                    .child(
+                        col()
+                            .flex_1()
+                            .gap(r(7.))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::BLACK)
+                                    .text_size(r(18.))
+                                    .line_height(r(25.))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(0x9a85a6))
+                                    .line_height(r(25.6))
+                                    .child(message),
+                            ),
+                    ),
+            )
+            .child(
+                row()
+                    .justify_end()
+                    .gap(r(8.))
+                    .child(
+                        button("cancel", cx, |s, _, _| s.popup = None)
+                            .py(r(10.))
+                            .px(r(14.))
+                            .border_1()
+                            .border_color(rgba(0xffffff10))
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .text_color(rgb(0xc0a8cd))
+                            .child("Cancel")
+                            .map(|d| {
+                                animate(d, false, |d, f| {
+                                    d.bg(white().opacity((7. + 6. * f.hover) / 255.))
+                                })
+                            }),
+                    )
+                    .child(
+                        button("confirm", cx, move |s, w, cx| {
+                            s.popup = None;
+                            if reset {
+                                let video_change = !s.prefs.videos;
+                                s.prefs.reset();
+                                s.apply_volume();
+                                s.reload_art(cx);
+                                s.load_debug(cx);
+                                s.search.update(cx, |i, cx| i.reset(w, cx));
+                                s.query = Query {
+                                    tag_all: true,
+                                    ..Default::default()
+                                };
+                                s.requery(false, cx);
+                                if video_change {
+                                    s.update_video(cx);
+                                }
+                                s.sync_services();
+                                s.changed(cx);
+                            } else if let Err(e) =
+                                std::fs::remove_file(library::cache_file(&s.cache))
+                                && e.kind() != std::io::ErrorKind::NotFound
+                            {
+                                s.error = Some(e.to_string());
+                            } else {
+                                s.cache_bytes = 0;
                             }
-                            s.sync_services();
-                            s.changed(cx);
-                        } else if let Err(e) = std::fs::remove_file(library::cache_file(&s.cache))
-                            && e.kind() != std::io::ErrorKind::NotFound
-                        {
-                            s.error = Some(e.to_string());
+                        })
+                        .py(r(10.))
+                        .px(r(14.))
+                        .font_weight(FontWeight::EXTRA_BOLD)
+                        .text_color(rgb(0xfff4f7))
+                        .map(|d| {
+                            animate(d, false, |d, f| {
+                                d.bg(mix(rgb(0xbd3f60).into(), rgb(0xd45172).into(), f.hover))
+                            })
+                        })
+                        .gap(r(8.))
+                        .child(glyph(symbol, 15.))
+                        .child(if reset {
+                            "Reset settings"
                         } else {
-                            s.cache_bytes = 0;
-                        }
-                    })
-                    .p(r(10.))
-                    .bg(rgb(0xbd3f60))
-                    .child(if reset {
-                        "Reset settings"
-                    } else {
-                        "Delete cache"
-                    }),
-                ),
-        )
+                            "Delete cache"
+                        }),
+                    ),
+            )
     }
     pub(super) fn overlay(&self, kind: Popup, _: &Window, cx: &Cx) -> Div {
         let t = self.theme();
@@ -700,7 +769,7 @@ impl Music {
                         cx,
                         move |s, _, cx| s.sort(i, cx),
                     )
-                    .when(i == self.filter_cursor, |d| d.bg(t.accent.opacity(0.08)))
+                    .highlighted(i == self.filter_cursor)
                 })),
             ),
             Popup::Picker(key) => (
@@ -714,7 +783,8 @@ impl Music {
                 if self.submenu.is_some() { 415. } else { 115. },
                 self.song_menu(index, cx),
             ),
-            Popup::Cache | Popup::Reset | Popup::Shortcuts => (470., 600., self.modal(kind, cx)),
+            Popup::Cache | Popup::Reset => (410., 300., self.modal(kind, cx)),
+            Popup::Shortcuts => (470., 600., self.modal(kind, cx)),
         };
         let modal = matches!(kind, Popup::Shortcuts | Popup::Reset | Popup::Cache);
         let width = width.min(self.width() - 16.);
@@ -746,14 +816,22 @@ impl Music {
             .occlude()
             .w(r(width))
             .max_h(relative(0.90))
-            .overflow_y_scroll()
-            .p(r(6.))
             .border_1()
             .border_color(t.border)
             .rounded(r(if modal { 16. } else { 10. }))
             .shadow_xl()
             .bg(gradient(145., t.option, t.transport))
-            .when(modal, |d| d.bg(t.transport).text_color(rgb(0xeaddf0)))
+            .when(modal, |d| {
+                d.bg(t.transport)
+                    .text_color(rgb(0xeaddf0))
+                    .shadow(vec![BoxShadow {
+                        inset: false,
+                        color: black().opacity(0.6),
+                        offset: point(px(0.), px(25.)),
+                        blur_radius: px(60.),
+                        spread_radius: px(0.),
+                    }])
+            })
             .when(!modal && kind != Popup::Queue, |d| {
                 d.absolute().left(r(x)).top(r(y))
             })
@@ -762,8 +840,32 @@ impl Music {
                     .right(r(12.))
                     .bottom(r(if self.width() <= 520. { 128. } else { 80. }))
             })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(content);
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let panel = if kind == Popup::Shortcuts {
+            panel
+                .relative()
+                .child(
+                    col()
+                        .id("shortcut-rows")
+                        .overflow_y_scroll()
+                        .track_scroll(&self.shortcuts_scroll)
+                        .p(r(6.))
+                        .pr(r(11.))
+                        .child(content),
+                )
+                .child(self.scrollbar(ScrollTarget::Shortcuts, cx))
+        } else {
+            panel.overflow_y_scroll().p(r(6.)).child(content)
+        };
+        let panel = if matches!(kind, Popup::Cache | Popup::Reset) {
+            panel
+                .with_animation("confirm-in", fade(140), |d, f| {
+                    d.relative().top(r(4. * (1. - f)))
+                })
+                .into_any_element()
+        } else {
+            panel.into_any_element()
+        };
         row()
             .absolute()
             .inset_0()

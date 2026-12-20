@@ -68,7 +68,6 @@ impl RenderOnce for Tracked {
         )
         .h(line_height)
         .w(width)
-        .when(self.max_width.is_some(), |d| d.w_full())
         .into_any_element()
     }
 }
@@ -77,11 +76,13 @@ impl RenderOnce for Tracked {
 pub(super) enum ScrollTarget {
     Library,
     Settings(usize),
+    Shortcuts,
     Facets,
 }
 impl Music {
     fn handle(&self, target: ScrollTarget) -> ScrollHandle {
         match target {
+            ScrollTarget::Shortcuts => self.shortcuts_scroll.clone(),
             ScrollTarget::Library => self.scroll.0.borrow().base_handle.clone(),
             ScrollTarget::Facets => self.filter_scroll.0.borrow().base_handle.clone(),
             ScrollTarget::Settings(i) => self.settings_scroll[i].clone(),
@@ -89,13 +90,13 @@ impl Music {
     }
     pub(super) fn scrollbar(&self, target: ScrollTarget, cx: &Cx) -> Div {
         let handle = self.handle(target);
-        let color = self.theme().range;
+        let color = self.theme().scrollbar;
         div()
             .absolute()
             .top_0()
             .bottom_0()
             .right_0()
-            .w(r(7.))
+            .w(r(5.))
             .child(
                 canvas(
                     |_, _, _| (),
@@ -103,8 +104,8 @@ impl Music {
                         let (top, length) = thumb(&handle);
                         if length > px(0.) {
                             let bounds = Bounds::new(
-                                point(bounds.left() + px(1.), top),
-                                size(bounds.size.width - px(2.), length),
+                                point(bounds.left(), top),
+                                size(bounds.size.width, length),
                             );
                             w.paint_quad(fill(bounds, color).corner_radii(px(3.)));
                         }

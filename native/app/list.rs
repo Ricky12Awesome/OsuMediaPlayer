@@ -68,20 +68,15 @@ impl Music {
                         .justify_center()
                         .gap(r(3.))
                         .bg(rgba(0x1b0c2855))
-                        .children((0..3).map(|i| {
-                            div().rounded(r(2.)).bg(t.accent).w(r(3.)).h(r(12.
-                                + 6. * (if cx.reduce_motion() {
-                                    i as f32 * 2.
-                                } else {
-                                    self.position as f32 * std::f32::consts::PI / 0.7
-                                        + i as f32 * 2.
-                                })
-                                .sin()))
-                        })),
+                        .children(
+                            self.motion.bars.map(|height| {
+                                div().rounded(r(2.)).bg(t.accent).w(r(3.)).h(r(height))
+                            }),
+                        ),
                 )
             })
     }
-    pub(super) fn heart(&self, index: usize, large: bool, cx: &Cx) -> Stateful<Div> {
+    pub(super) fn heart(&self, index: usize, large: bool, cx: &Cx) -> Control {
         let t = self.theme();
         let active = self.prefs.favorites.contains(&self.songs[index].id);
         icon(
@@ -91,22 +86,36 @@ impl Music {
             cx,
             move |s, _, cx| s.favorite(index, cx),
         )
-        .w(r(if large { 27. } else { 24. }))
-        .h(r(28.))
-        .text_color(if active {
-            t.accent
+        .w(r(if large {
+            if self.small() { 24. } else { 27. }
+        } else if self.width() <= 400. {
+            22.
+        } else if self.width() <= 1100. {
+            20.
         } else {
-            rgb(if large { 0x927e9e } else { 0x6f5c7a }).into()
+            24.
+        }))
+        .h(r(if large && self.small() { 24. } else { 28. }))
+        .colors(active, move |d, f| {
+            let base = rgb(if large { 0x927e9e } else { 0x6f5c7a });
+            d.text_color(mix(base.into(), t.accent, f.selected.max(f.hover)))
+                .bg(t.accent.opacity(0.10 * f.hover))
         })
     }
-    fn song_row(&mut self, at: usize, cx: &mut Cx) -> Stateful<Div> {
+    fn song_row(&mut self, at: usize, cx: &mut Cx) -> Control {
         let t = self.theme();
         let index = self.order[at];
         let current = self.current == Some(index);
         let compact = (self.width() <= 1100. && !self.small()) || self.width() <= 400.;
         let art = self.thumb(
             Some(index),
-            if compact { 49. } else { 54. },
+            if self.width() <= 400. {
+                48.
+            } else if compact {
+                49.
+            } else {
+                54.
+            },
             current && self.playing,
             cx,
         );
@@ -120,7 +129,9 @@ impl Music {
             .relative()
             .h(r(78.))
             .w_full()
-            .gap(r(if compact {
+            .gap(r(if self.width() <= 400. {
+                10.
+            } else if compact {
                 9.
             } else if self.width() >= 1550. {
                 17.
@@ -133,10 +144,6 @@ impl Music {
             .border_1()
             .border_color(transparent_black())
             .bg(t.row)
-            .hover(move |s| s.bg(t.hover))
-            .when(selected, |d| {
-                d.bg(t.selected).border_color(t.accent.opacity(0.24))
-            })
             .when(current, |d| {
                 d.bg(gradient(
                     100.,
@@ -200,6 +207,15 @@ impl Music {
                     .child(duration(s.duration)),
             )
             .child(self.heart(index, false, cx))
+            .map(|d| {
+                animate(d, selected, move |d, f| {
+                    if current {
+                        return d;
+                    }
+                    d.bg(mix(mix(t.row, t.hover, f.hover), t.selected, f.selected))
+                        .border_color(t.accent.opacity(0.24 * f.selected))
+                })
+            })
     }
     fn trigger(
         &self,
@@ -208,7 +224,7 @@ impl Music {
         symbol: &str,
         value: String,
         cx: &Cx,
-    ) -> Stateful<Div> {
+    ) -> Control {
         let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::default();
         let anchor = bounds.clone();
         button(id, cx, move |s, w, cx| {
@@ -223,17 +239,21 @@ impl Music {
         .h(r(28.))
         .gap(r(6.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(if menu == Popup::Sort {
-            0xbaadc7
-        } else {
-            0x9d8fa9
-        }))
-        .hover(|s| s.text_color(rgb(0xead7e9)))
         .when(!symbol.is_empty(), |d| {
             d.child(glyph(symbol, if menu == Popup::Tags { 13. } else { 16. }))
         })
         .child(div().min_w_0().truncate().child(value))
-        .child(glyph("ChevronDown", 12.))
+        .map(|d| {
+            animate(d, self.popup == Some(menu), move |d, f| {
+                let base = rgb(if menu == Popup::Sort {
+                    0xbaadc7
+                } else {
+                    0x9d8fa9
+                });
+                let color = mix(base.into(), rgb(0xead7e9).into(), f.hover.max(f.selected));
+                d.text_color(color).child(chevron(12., f.selected, color))
+            })
+        })
     }
     pub(super) fn list(&self, w: &Window, cx: &Cx) -> Div {
         let p = &self.prefs;
@@ -375,15 +395,31 @@ impl Music {
                     }),
             )
             .child(
-                icon("refresh", "RefreshCw", 17., cx, |s, _, cx| {
-                    if !s.loading {
-                        s.reload(cx)
-                    }
-                })
-                .border_1()
-                .border_color(rgba(0xffffff0b))
-                .size(r(32.))
-                .rounded(r(8.)),
+                row()
+                    .size(r(32.))
+                    .rounded(r(8.))
+                    .border_1()
+                    .border_color(rgba(0xffffff0b))
+                    .justify_center()
+                    .when(self.loading, |d| {
+                        d.opacity(0.35).child(
+                            svg()
+                                .size(r(17.))
+                                .path("RefreshCw.svg")
+                                .text_color(rgb(0x9690a3))
+                                .with_timed_transformation(TimedTransformation::rotation(
+                                    Duration::from_millis(1500),
+                                    Transformation::default(),
+                                )),
+                        )
+                    })
+                    .when(!self.loading, |d| {
+                        d.child(
+                            icon("refresh", "RefreshCw", 17., cx, |s, _, cx| s.reload(cx))
+                                .size_full()
+                                .rounded(r(8.)),
+                        )
+                    }),
             );
         let tabs = row()
             .flex_shrink_0()
@@ -392,15 +428,19 @@ impl Music {
             .when(small, |d| d.justify_between().gap_0())
             .border_b_1()
             .border_color(t.border)
-            .child(tab("All songs", "Music2", !favorites, t, cx, |s, _, cx| {
-                s.query.favorites = None;
-                s.requery(false, cx);
-            }))
+            .child(
+                tab("All songs", "Music2", !favorites, t, cx, |s, _, cx| {
+                    s.query.favorites = None;
+                    s.requery(false, cx);
+                })
+                .when(small, |s| s.px(r(6.))),
+            )
             .child(
                 tab("Favorites", "Heart", favorites, t, cx, |s, _, cx| {
                     s.query.favorites = Some(Default::default());
                     s.requery(false, cx);
                 })
+                .when(small, |s| s.px(r(6.)))
                 .when(!p.favorites.is_empty(), |d| {
                     d.child(
                         div()
@@ -470,7 +510,9 @@ impl Music {
                     .when(!p.list_left, |s| s.border_l_1())
             })
             .when(small, |d| d.flex_1().w_full())
-            .when(self.fullscreen && !self.hidden, |d| d.pb(r(72.)))
+            .when(self.fullscreen, |d| {
+                d.pb(r(self.transport_height() * self.motion.transport.fraction))
+            })
             .child(search)
             .child(tabs)
             .child(filters)
