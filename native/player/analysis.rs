@@ -15,8 +15,9 @@ const WINDOW_BYTES: usize = (RATE * WINDOW_SECONDS) as usize * 2;
 const PREFETCH_SECONDS: f64 = 0.75;
 
 pub(super) struct Analysis {
-    decoder: Mpv,
+    // Drop the private output directory before waiting for libmpv to terminate.
     _scratch: tempfile::TempDir,
+    decoder: Mpv,
     pcm: PathBuf,
     source: PathBuf,
     start: Option<f64>,
@@ -56,8 +57,8 @@ impl Analysis {
         )?;
         let fft = FftPlanner::new().plan_fft_forward(size);
         Ok(Self {
-            decoder,
             _scratch: scratch,
+            decoder,
             pcm,
             source,
             start: None,

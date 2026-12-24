@@ -243,44 +243,46 @@ impl Music {
             .unwrap_or(0);
         let t = self.theme();
         field(key).child(
-            button(key, cx, move |s, w, cx| {
-                s.show_popup(Popup::Picker(key), w, cx);
-                s.filter_cursor = index;
-            })
-            .w(r(150.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .max_w(relative(0.55))
-            .px(r(10.))
-            .h(r(40.))
-            .border_1()
-            .rounded(r(7.))
-            .gap(r(7.))
-            .child(div().flex_1().truncate().child(choices(key)[index].1))
-            .map(|d| {
-                animate(d, self.popup == Some(Popup::Picker(key)), move |d, f| {
-                    let hot = f.hover.max(f.selected);
-                    d.text_color(mix(rgb(0xd8c8df).into(), t.text, hot))
-                        .border_color(mix(t.border, t.accent, hot))
-                        .bg(mix(t.deep, t.accent.opacity(0.06), hot))
-                        .child(chevron(
-                            14.,
-                            f.selected,
-                            mix(rgb(0x927e9e).into(), t.text, hot),
-                        ))
-                })
-            }),
+            self.popup_button(key, Popup::Picker(key, index), cx)
+                .w(r(150.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .max_w(relative(0.55))
+                .px(r(10.))
+                .h(r(40.))
+                .border_1()
+                .rounded(r(7.))
+                .gap(r(7.))
+                .child(div().flex_1().truncate().child(choices(key)[index].1))
+                .map(|d| {
+                    animate(
+                        d,
+                        self.popup == Some(Popup::Picker(key, index)),
+                        move |d, f| {
+                            let hot = f.hover.max(f.selected);
+                            d.text_color(mix(rgb(0xd8c8df).into(), t.text, hot))
+                                .border_color(mix(t.border, t.accent, hot))
+                                .bg(mix(t.deep, t.accent.opacity(0.06), hot))
+                                .child(chevron(
+                                    14.,
+                                    f.selected,
+                                    mix(rgb(0x927e9e).into(), t.text, hot),
+                                ))
+                        },
+                    )
+                }),
         )
     }
-    pub(super) fn picker_menu(&self, key: &'static str, cx: &Cx) -> Div {
+    pub(super) fn picker_menu(&self, key: &'static str, selected: usize, cx: &Cx) -> Div {
         col().children(choices(key).iter().enumerate().map(|(i, (_, title))| {
             option(
                 ("choice", i),
                 *title,
-                i == self.filter_cursor,
+                i == selected,
                 self.theme(),
                 cx,
                 move |s, _, cx| s.pick(key, i, cx),
             )
+            .map(|d| self.option_cursor(d, i, cx))
         }))
     }
     pub(super) fn pick(&mut self, key: &str, i: usize, cx: &mut Cx) {

@@ -1,4 +1,104 @@
 use super::*;
+mod song;
+pub(super) use song::Submenu;
+
+const ROW: f32 = 32.;
+
+fn facet_controls_height(tags: bool) -> f32 {
+    // Border and padding, search, match switch, All row, and two-line footer.
+    14. + 39. + if tags { 40. } else { 0. } + ROW + 4. + 60.
+}
+
+fn fit(start: f32, length: f32, available: f32, margin: f32) -> f32 {
+    start.clamp(margin, (available - length - margin).max(margin))
+}
+
+fn popover(id: &'static str, t: Theme) -> Stateful<Div> {
+    col()
+        .id(id)
+        .occlude()
+        .border_1()
+        .border_color(t.border)
+        .rounded(r(10.))
+        .bg(gradient(145., t.option, t.transport))
+        .text_color(rgb(0xe9ddec))
+        .shadow(vec![
+            BoxShadow {
+                inset: false,
+                color: rgba(0x080510aa).into(),
+                offset: point(px(0.), px(18.)),
+                blur_radius: px(27.5),
+                spread_radius: px(0.),
+            },
+            BoxShadow {
+                inset: false,
+                color: black().opacity(0.2),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(1.),
+            },
+        ])
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+}
+
+// The trigger owns the anchor while its popup is open. Option clicks and
+// pointer movements inside the popup must never relocate it.
+impl Music {
+    pub(super) fn popup_button(
+        &self,
+        id: impl Into<ElementId>,
+        kind: Popup,
+        cx: &Cx,
+    ) -> Stateful<Div> {
+        let open = self.popup == Some(kind);
+        let anchor = if open {
+            self.anchor.clone()
+        } else {
+            Rc::default()
+        };
+        let bounds = anchor.clone();
+        let owner = cx.entity_id();
+        button(id, cx, move |s, w, cx| {
+            s.anchor = anchor.clone();
+            s.show_popup(kind, w, cx);
+        })
+        .relative()
+        .child(
+            canvas(
+                move |b, w, _| {
+                    if bounds.replace(b) != b && open {
+                        w.on_next_frame(move |_, cx| cx.notify(owner));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        )
+    }
+
+    pub(super) fn option_cursor(&self, option: Control, position: usize, cx: &Cx) -> Control {
+        option
+            .highlighted(self.filter_cursor == position)
+            .on_mouse_move(cx.listener(move |s, _, _, cx| {
+                if s.filter_cursor != position {
+                    s.filter_cursor = position;
+                    cx.notify();
+                }
+            }))
+    }
+
+    fn facet_height(&self, tags: bool) -> f32 {
+        let b = self.anchor.get();
+        let below = self.height() - f32::from(b.bottom()) / self.zoom;
+        let above = f32::from(b.top()) / self.zoom;
+        let chrome = facet_controls_height(tags);
+        let wanted = ROW * self.filter_indices.len().clamp(1, 8) as f32;
+        wanted.min(above.max(below) - chrome - 18.).max(ROW)
+    }
+}
 
 const KEYS: &[(&str, &str)] = &[
     ("Play / pause", "Space"),
@@ -33,19 +133,25 @@ pub(super) fn option(
         .w_full()
         .justify_start()
         .gap(r(8.))
-        .h(r(33.))
+        .h(r(ROW))
         .px(r(9.))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(div().flex_1().truncate().child(label.into()))
-        .when(active, |s| {
-            s.child(div().text_color(t.accent).child(glyph("Check", 15.)))
-        });
+        .aria_selected(active)
+        .child(div().flex_1().min_w_0().truncate().child(label.into()));
     animate(d, active, move |d, f| {
         let normal = mix(rgb(0xba9fc7).into(), t.pale, f.hover);
         let hover = (0.1 * f.hover).max(0.17 * f.press);
         let selected = 0.05 + 0.13 * f.hover;
         d.text_color(mix(normal, t.bright, f.selected))
             .bg(t.accent.opacity(hover + (selected - hover) * f.selected))
+            .when(active, |s| {
+                s.child(
+                    row()
+                        .flex_shrink_0()
+                        .text_color(t.accent)
+                        .child(glyph("Check", 13.)),
+                )
+            })
     })
 }
 
@@ -73,6 +179,9 @@ impl Music {
         self.popup = Some(menu);
         self.submenu = None;
         self.filter_cursor = 0;
+        if let Popup::Picker(_, selected) = menu {
+            self.filter_cursor = selected;
+        }
         if menu == Popup::Shortcuts {
             self.shortcuts_scroll.set_offset(point(px(0.), px(0.)));
         }
@@ -175,11 +284,13 @@ impl Music {
             Some(Popup::Tags | Popup::Collections) => {
                 let last = self.filter_indices.len();
                 let pos = self.filter_cursor;
+                let page =
+                    (self.facet_height(self.popup == Some(Popup::Tags)) / ROW).floor() as usize;
                 match key {
                     "down" => self.filter_cursor = (pos + 1).min(last),
                     "up" => self.filter_cursor = pos.saturating_sub(1),
-                    "pagedown" => self.filter_cursor = (pos + 8).min(last),
-                    "pageup" => self.filter_cursor = pos.saturating_sub(8),
+                    "pagedown" => self.filter_cursor = (pos + page).min(last),
+                    "pageup" => self.filter_cursor = pos.saturating_sub(page),
                     "enter" => self.select_facet(
                         pos.checked_sub(1)
                             .and_then(|p| self.filter_indices.get(p))
@@ -198,10 +309,10 @@ impl Music {
                 cx.notify();
                 return;
             }
-            Some(Popup::Picker(name)) => settings::choices(name).len(),
+            Some(Popup::Picker(name, _)) => settings::choices(name).len(),
             Some(Popup::Song(index)) => {
                 if key == "right" {
-                    self.submenu = Some(true);
+                    self.submenu = Some(Submenu::Copy);
                 }
                 if key == "left" {
                     self.submenu = None;
@@ -219,20 +330,20 @@ impl Music {
             return;
         }
         match key {
-            "down" => self.filter_cursor = (self.filter_cursor + 1) % n,
-            "up" => self.filter_cursor = (self.filter_cursor + n - 1) % n,
+            "down" => self.filter_cursor = (self.filter_cursor + 1).min(n - 1),
+            "up" => self.filter_cursor = self.filter_cursor.saturating_sub(1),
             "home" => self.filter_cursor = 0,
             "end" => self.filter_cursor = n - 1,
             "enter" | "space" => match self.popup {
                 Some(Popup::Sort) => self.sort(self.filter_cursor, cx),
-                Some(Popup::Picker(name)) => self.pick(name, self.filter_cursor, cx),
+                Some(Popup::Picker(name, _)) => self.pick(name, self.filter_cursor, cx),
                 _ => return,
             },
             _ => return,
         }
         cx.notify();
     }
-    fn facet_menu(&self, tags: bool, cx: &Cx) -> Div {
+    fn facet_menu(&self, tags: bool, height: f32, cx: &Cx) -> Div {
         let t = self.theme();
         let all = if tags {
             self.query.tags.is_empty()
@@ -240,13 +351,16 @@ impl Music {
             self.query.collection.is_empty()
         };
         col()
+            .flex_shrink_0()
             .child(
                 row()
                     .h(r(33.))
+                    .mb(r(6.))
                     .gap(r(7.))
                     .rounded(r(5.))
                     .px(r(8.))
-                    .bg(t.app)
+                    .bg(t.deep)
+                    .text_color(rgb(0x8e729d))
                     .border_1()
                     .border_color(t.accent)
                     .child(glyph("Search", 14.))
@@ -259,47 +373,84 @@ impl Music {
                                     i.focus(w, cx);
                                 })
                             })
-                            .size(r(17.)),
+                            .text_color(rgb(0xb496bd))
+                            .aria_label("Clear filter search")
+                            .w(r(18.))
+                            .h(r(20.)),
                         )
                     }),
             )
             .when(tags, |d| {
                 d.child(
                     row()
-                        .gap(r(10.))
-                        .h(r(39.))
+                        .px(r(5.))
+                        .h(r(34.))
+                        .mb(r(6.))
+                        .text_color(rgb(0xba9fc7))
                         .child(div().flex_1().child("Match tags"))
-                        .children([("Any", false), ("All", true)].into_iter().map(
-                            |(label, all)| {
-                                button(label, cx, move |s, w, cx| {
-                                    s.query.tag_all = all;
-                                    w.focus(&s.filter.focus_handle(cx), cx);
-                                    s.requery(false, cx);
-                                })
-                                .px(r(9.))
-                                .py(r(3.))
-                                .when(self.query.tag_all == all, |s| {
-                                    s.bg(t.accent.opacity(0.15)).text_color(t.bright)
-                                })
-                                .child(label)
-                            },
-                        )),
+                        .child(
+                            row()
+                                .bg(t.deep)
+                                .border_1()
+                                .border_color(t.border)
+                                .rounded(r(6.))
+                                .p(r(2.))
+                                .children([("Any", false), ("All", true)].into_iter().map(
+                                    |(label, all)| {
+                                        let d = button(label, cx, move |s, w, cx| {
+                                            s.query.tag_all = all;
+                                            w.focus(&s.filter.focus_handle(cx), cx);
+                                            s.requery(false, cx);
+                                        })
+                                        .w(r(44.))
+                                        .h(r(26.))
+                                        .rounded(r(4.))
+                                        .border_1()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .aria_selected(self.query.tag_all == all)
+                                        .child(label);
+                                        animate(d, self.query.tag_all == all, move |d, f| {
+                                            d.text_color(mix(
+                                                mix(rgb(0xba9fc7).into(), t.pale, f.hover),
+                                                t.bright,
+                                                f.selected,
+                                            ))
+                                            .border_color(t.accent.opacity(f.hover))
+                                            .bg(t.accent.opacity(0.17 * f.selected))
+                                        })
+                                    },
+                                )),
+                        ),
                 )
             })
-            .child(option(
-                "all-facets",
-                if tags { "All tags" } else { "All collections" },
-                all,
-                t,
-                cx,
-                |s, w, cx| s.select_facet(None, w, cx),
-            ))
-            .when(self.filter_indices.is_empty(), |d| {
-                d.child(div().p(r(10.)).child("No matching filters"))
-            })
             .child(
+                self.option_cursor(
+                    option(
+                        "all-facets",
+                        if tags { "All tags" } else { "All collections" },
+                        all,
+                        t,
+                        cx,
+                        |s, w, cx| s.select_facet(None, w, cx),
+                    ),
+                    0,
+                    cx,
+                )
+                .rounded_b_none()
+                .mb(r(4.))
+                .border_b_1()
+                .border_color(rgba(0xffffff08)),
+            )
+            .child(if self.filter_indices.is_empty() {
+                row()
+                    .h(r(height))
+                    .justify_center()
+                    .text_color(rgb(0x9678a3))
+                    .child("No matching filters")
+            } else {
                 div()
                     .relative()
+                    .pr(r(5.))
                     .child(
                         uniform_list(
                             "facet-options",
@@ -315,35 +466,47 @@ impl Music {
                                         } else {
                                             s.query.collection == *value
                                         };
-                                        option(
-                                            ("facet", i),
-                                            value.clone(),
-                                            selected,
-                                            t,
+                                        s.option_cursor(
+                                            option(
+                                                ("facet", i),
+                                                value.clone(),
+                                                selected,
+                                                t,
+                                                cx,
+                                                move |s, w, cx| s.select_facet(Some(i), w, cx),
+                                            ),
+                                            at + 1,
                                             cx,
-                                            move |s, w, cx| s.select_facet(Some(i), w, cx),
                                         )
-                                        .highlighted(at + 1 == s.filter_cursor)
-                                        .child(count(*n))
+                                        .tooltip(hint(value.clone()))
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_color(rgb(0x887095))
+                                                .child(count(*n)),
+                                        )
                                     })
                                     .collect()
                             }),
                         )
                         .track_scroll(&self.filter_scroll)
-                        .h(r(33. * self.filter_indices.len().min(8) as f32)),
+                        .h(r(height)),
                     )
-                    .child(self.scrollbar(ScrollTarget::Facets, cx)),
-            )
+                    .child(self.scrollbar(ScrollTarget::Facets, cx))
+            })
             .child(
                 row()
-                    .mt(r(6.))
-                    .pt(r(8.))
-                    .gap(r(10.))
+                    .mt(r(5.))
+                    .pt(r(9.))
+                    .pb(r(1.))
+                    .gap(r(if tags { 10. } else { 6. }))
                     .px(r(4.))
                     .border_t_1()
-                    .border_color(t.border)
-                    .text_color(rgb(0x927e9e))
-                    .child(div().w(r(78.)).child(format!(
+                    .border_color(rgba(0xffffff08))
+                    .text_color(rgb(0x846990))
+                    .justify_between()
+                    .items_start()
+                    .child(div().min_w_0().flex_shrink(1.).child(format!(
                         "{} {}",
                         count(self.filter_indices.len()),
                         if self.filter_text.is_empty() {
@@ -352,10 +515,10 @@ impl Music {
                             "matches"
                         }
                     )))
-                    .child(div().flex_1().child(if tags {
+                    .child(div().min_w_0().flex_shrink(1.).child(if tags {
                         "Click to select · Enter"
                     } else {
-                        "↑ ↓ · Enter to select"
+                        "↑↓ · Enter to select"
                     })),
             )
     }
@@ -420,167 +583,6 @@ impl Music {
                 )
                 .h(r(58. * self.queue.pending.len().min(6) as f32)),
             )
-    }
-    fn song_menu(&self, index: usize, cx: &Cx) -> Div {
-        let t = self.theme();
-        let s = &self.songs[index];
-        let item = |d: Stateful<Div>, symbol: &str, label: &'static str| {
-            d.h(r(32.))
-                .justify_start()
-                .w_full()
-                .gap(r(9.))
-                .px(r(9.))
-                .text_color(rgb(0xba9fc7))
-                .hover(move |s| s.bg(t.accent.opacity(0.1)).text_color(t.pale))
-                .child(glyph(symbol, 15.))
-                .child(div().flex_1().child(label))
-        };
-        let mut menu = col()
-            .w(r(176.))
-            .child(
-                item(
-                    button("add-queue", cx, move |s, _, _| {
-                        s.queue.pending.push_back(index);
-                        s.popup = None;
-                    }),
-                    "ListPlus",
-                    "Add to queue",
-                )
-                .on_hover(cx.listener(|s, hover: &bool, _, cx| {
-                    if *hover {
-                        s.submenu = None;
-                        cx.notify();
-                    }
-                })),
-            )
-            .child(div().my(r(5.)).mx(r(3.)).h(px(1.)).bg(t.border));
-        for (label, copy) in [("Copy", true), ("Open", false)] {
-            menu = menu.child(
-                item(
-                    button(label, cx, move |s, _, _| s.submenu = Some(copy)),
-                    if copy { "Copy" } else { "ExternalLink" },
-                    label,
-                )
-                .on_hover(cx.listener(move |s, hover: &bool, _, cx| {
-                    if *hover {
-                        s.submenu = Some(copy);
-                        cx.notify();
-                    }
-                }))
-                .child(glyph("ChevronRight", 14.)),
-            );
-        }
-        let Some(copy) = self.submenu else {
-            return menu;
-        };
-        let mut sub = col()
-            .w(r(194.))
-            .border_l_1()
-            .border_color(t.border)
-            .pl(r(4.));
-        if copy {
-            for (label, value) in [
-                ("Title", Some(s.title.clone())),
-                ("Title Unicode", s.title_unicode.clone()),
-                ("Artist", Some(s.artist.clone())),
-                ("Artist Unicode", s.artist_unicode.clone()),
-                ("Online Id", s.online_id.map(|x| x.to_string())),
-                ("MD5 Hash", s.md5_hash.clone()),
-            ] {
-                let enabled = value.is_some();
-                sub = sub.child(
-                    option(label, label, false, t, cx, move |s, _, cx| {
-                        if let Some(value) = &value {
-                            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-                            s.popup = None;
-                        }
-                    })
-                    .when(!enabled, |d| d.opacity(0.38)),
-                );
-            }
-        } else {
-            let id = s.online_id;
-            sub = sub.child(
-                option("listing", "Listing", false, t, cx, move |s, _, cx| {
-                    if let Some(id) = id {
-                        cx.open_url(&format!("https://osu.ppy.sh/beatmapsets/{id}"));
-                        s.popup = None;
-                    }
-                })
-                .when(id.is_none(), |d| d.opacity(0.38)),
-            );
-        }
-        for (label, path_label, hash, name) in [
-            (
-                "Audio",
-                "Audio path",
-                Some(s.audio_hash.as_str()),
-                &s.audio_name,
-            ),
-            (
-                "Background",
-                "Background path",
-                s.background_hash.as_deref(),
-                &s.background_name,
-            ),
-            (
-                "Video",
-                "Video path",
-                s.video_hash.as_deref(),
-                &s.video_name,
-            ),
-        ] {
-            let path = hash.and_then(|hash| media_path(&self.root, hash));
-            let enabled = path.is_some();
-            let file = path.clone();
-            let name = name.clone();
-            sub = sub.child(
-                option(label, label, false, t, cx, move |s, _, cx| {
-                    if let Some(path) = file.clone() {
-                        s.popup = None;
-                        let name = name.clone();
-                        let job = cx.background_executor().spawn(async move {
-                            if copy {
-                                crate::debug::copy_media(&path, &name)
-                            } else {
-                                open::that_detached(path).map_err(Into::into)
-                            }
-                        });
-                        cx.spawn(async move |this, cx| {
-                            if let Err(error) = job.await {
-                                let _ = this.update(cx, |s, cx| {
-                                    s.error = Some(error.to_string());
-                                    cx.notify();
-                                });
-                            }
-                        })
-                        .detach();
-                    }
-                })
-                .when(!enabled, |s| s.opacity(0.38)),
-            );
-            if copy {
-                sub = sub.child(
-                    option(path_label, path_label, false, t, cx, move |s, _, cx| {
-                        if let Some(path) = &path {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                path.to_string_lossy().into_owned(),
-                            ));
-                            s.popup = None;
-                        }
-                    })
-                    .when(!enabled, |d| d.opacity(0.38)),
-                );
-            }
-        }
-        row()
-            .items_start()
-            .when(
-                self.anchor.x > self.viewport.width - px(430. * self.zoom),
-                |d| d.flex_row_reverse(),
-            )
-            .child(menu)
-            .child(sub)
     }
     fn modal(&self, kind: Popup, cx: &Cx) -> Div {
         let t = self.theme();
@@ -749,80 +751,89 @@ impl Music {
     }
     pub(super) fn overlay(&self, kind: Popup, _: &Window, cx: &Cx) -> Div {
         let t = self.theme();
+        let modal = matches!(kind, Popup::Shortcuts | Popup::Reset | Popup::Cache);
+        let dismiss = |this: &mut Self, _: &MouseDownEvent, w: &mut Window, cx: &mut Cx| {
+            if this.color_draft.is_some() {
+                this.finish_color(true, cx);
+            } else {
+                this.popup = None;
+            }
+            w.focus(&this.focus, cx);
+            cx.stop_propagation();
+            cx.notify();
+        };
+        let layer = row()
+            .absolute()
+            .inset_0()
+            .size_full()
+            .occlude()
+            .justify_center()
+            .when(modal, |d| d.bg(rgba(0x0c0717b5)))
+            .on_mouse_down(MouseButton::Left, cx.listener(dismiss))
+            .when(!modal, |d| {
+                d.on_mouse_down(MouseButton::Right, cx.listener(dismiss))
+            });
+        let trigger = self.anchor.get();
+        let trigger_width = f32::from(trigger.size.width) / self.zoom;
         let (width, height, content): (f32, f32, Div) = match kind {
-            Popup::Queue => (352., 420., self.queue_menu(cx)),
-            Popup::Tags | Popup::Collections => (
-                250.,
-                (if kind == Popup::Tags { 188. } else { 148. })
-                    + 33. * self.filter_indices.len().min(8) as f32,
-                self.facet_menu(kind == Popup::Tags, cx),
-            ),
+            Popup::Song(index) => return layer.child(self.song_menu(index, cx)),
+            Popup::Queue => (352., 0., self.queue_menu(cx)),
+            Popup::Tags | Popup::Collections => {
+                let tags = kind == Popup::Tags;
+                let height = self.facet_height(tags);
+                (
+                    trigger_width.clamp(250., 340.),
+                    height + facet_controls_height(tags),
+                    self.facet_menu(tags, height, cx),
+                )
+            }
             Popup::Sort => (
-                211.,
-                410.,
-                col().children(SORTS.iter().enumerate().map(|(i, (id, label))| {
-                    option(
-                        ("sort", i),
-                        *label,
-                        self.prefs.sort == *id,
-                        t,
-                        cx,
-                        move |s, _, cx| s.sort(i, cx),
-                    )
-                    .highlighted(i == self.filter_cursor)
-                })),
+                trigger_width.clamp(130., 180.),
+                ROW * SORTS.len() as f32 + 14.,
+                col()
+                    .flex_shrink_0()
+                    .children(SORTS.iter().enumerate().map(|(i, (id, label))| {
+                        self.option_cursor(
+                            option(
+                                ("sort", i),
+                                *label,
+                                self.prefs.sort == *id,
+                                t,
+                                cx,
+                                move |s, _, cx| s.sort(i, cx),
+                            ),
+                            i,
+                            cx,
+                        )
+                    })),
             ),
-            Popup::Picker(key) => (
-                219.,
-                settings::choices(key).len() as f32 * 33. + 16.,
-                self.picker_menu(key, cx),
+            Popup::Picker(key, selected) => (
+                trigger_width.clamp(150., 230.),
+                settings::choices(key).len() as f32 * ROW + 14.,
+                self.picker_menu(key, selected, cx).flex_shrink_0(),
             ),
             Popup::Color(index) => (272., 340., self.color_menu(index, cx)),
-            Popup::Song(index) => (
-                if self.submenu.is_some() { 386. } else { 190. },
-                if self.submenu.is_some() { 415. } else { 115. },
-                self.song_menu(index, cx),
-            ),
-            Popup::Cache | Popup::Reset => (410., 300., self.modal(kind, cx)),
-            Popup::Shortcuts => (470., 600., self.modal(kind, cx)),
+            Popup::Cache | Popup::Reset => (410., 0., self.modal(kind, cx)),
+            Popup::Shortcuts => (470., 0., self.modal(kind, cx)),
         };
-        let modal = matches!(kind, Popup::Shortcuts | Popup::Reset | Popup::Cache);
-        let width = width.min(self.width() - 16.);
-        let anchored = matches!(
-            kind,
-            Popup::Tags | Popup::Collections | Popup::Sort | Popup::Song(_)
-        );
-        let offset = if matches!(kind, Popup::Song(_))
-            && self.submenu.is_some()
-            && self.anchor.x > self.viewport.width - px(430. * self.zoom)
-        {
-            196.
-        } else if anchored {
-            0.
+        let width = width.min(self.width() - 24.);
+        let height = height.min(self.height() - 24.);
+        let x = if matches!(kind, Popup::Color(_)) {
+            f32::from(trigger.right()) / self.zoom - width
         } else {
-            24.
+            f32::from(trigger.left()) / self.zoom
         };
-        let x = (f32::from(self.anchor.x) / self.zoom - offset)
-            .clamp(8., (self.width() - width - 8.).max(8.));
-        let top = f32::from(self.anchor.y) / self.zoom + if anchored { 0. } else { 14. };
-        let top = if top + height > self.height() - 12. && top > self.height() * 0.5 {
-            top - height - 40.
-        } else {
-            top
-        };
-        let y = top.clamp(8., (self.height() - height - 8.).max(8.));
-        let panel = col()
-            .id("popup")
-            .occlude()
+        let bottom = f32::from(trigger.bottom()) / self.zoom;
+        let above = f32::from(trigger.top()) / self.zoom;
+        let below = self.height() - bottom;
+        let flip = below < height + 18. && above > below;
+        let panel = popover("popup", t)
             .w(r(width))
-            .max_h(relative(0.90))
-            .border_1()
-            .border_color(t.border)
-            .rounded(r(if modal { 16. } else { 10. }))
-            .shadow_xl()
-            .bg(gradient(145., t.option, t.transport))
+            .max_h(r(self.height() - 24.))
             .when(modal, |d| {
-                d.bg(t.transport)
+                d.max_h(relative(0.90))
+                    .rounded(r(16.))
+                    .bg(t.transport)
                     .text_color(rgb(0xeaddf0))
                     .shadow(vec![BoxShadow {
                         inset: false,
@@ -833,14 +844,25 @@ impl Music {
                     }])
             })
             .when(!modal && kind != Popup::Queue, |d| {
-                d.absolute().left(r(x)).top(r(y))
+                d.absolute()
+                    .left(r(fit(x, width, self.width(), 12.)))
+                    .when(flip, |d| {
+                        d.bottom(r(fit(
+                            self.height() - above + 6.,
+                            height,
+                            self.height(),
+                            12.,
+                        )))
+                    })
+                    .when(!flip, |d| {
+                        d.top(r(fit(bottom + 6., height, self.height(), 12.)))
+                    })
             })
             .when(kind == Popup::Queue, |d| {
                 d.absolute()
                     .right(r(12.))
                     .bottom(r(if self.width() <= 520. { 128. } else { 80. }))
-            })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            });
         let panel = if kind == Popup::Shortcuts {
             panel
                 .relative()
@@ -866,26 +888,6 @@ impl Music {
         } else {
             panel.into_any_element()
         };
-        row()
-            .absolute()
-            .inset_0()
-            .size_full()
-            .occlude()
-            .justify_center()
-            .when(modal, |d| d.bg(rgba(0x0c0717b5)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, w, cx| {
-                    if this.color_draft.is_some() {
-                        this.finish_color(true, cx);
-                    } else {
-                        this.popup = None;
-                    }
-                    w.focus(&this.focus, cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
-            .child(panel)
+        layer.child(panel)
     }
 }

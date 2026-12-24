@@ -26,7 +26,8 @@ regex = "1"
 unicode-normalization = "0.1"
 chrono = "0.4"
 rand = "0.9"
-souvlaki = "0.8"
+# The default Linux backend can wait a second per queued status change on exit.
+souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"] }
 discord-rich-presence = "1"
 open = "5"
 unicode-segmentation = "1"
@@ -37,6 +38,7 @@ rusty-leveldb = "4"
 tempfile = "3"
 
 [dev-dependencies]
+parking_lot = "0.13"
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "b3503fcd910f715554969a4750b737d0d81e1654", features = ["test-support"] }
 gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "b3503fcd910f715554969a4750b737d0d81e1654", features = ["test-support"] }
 
@@ -49,3 +51,7 @@ opt-level = 2
 
 [profile.release]
 strip = "debuginfo"
+
+# Keep the atlas cleanup thread alive between video frames. See vendor/gpui_renderer_wgpu/PATCH.md.
+[patch."https://github.com/zed-industries/gpui"]
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }

@@ -243,26 +243,24 @@ impl Music {
                             d.children([&v.color1, &v.color2].into_iter().enumerate().map(
                                 |(i, color)| {
                                     field(format!("Color {}", i + 1)).child(
-                                        button(("color", i), cx, move |s, w, cx| {
-                                            s.show_popup(Popup::Color(i), w, cx)
-                                        })
-                                        .gap(r(8.))
-                                        .h(r(40.))
-                                        .px(r(8.))
-                                        .border_1()
-                                        .border_color(self.theme().border)
-                                        .bg(self.theme().app)
-                                        .child(
-                                            div()
-                                                .w(r(44.))
-                                                .h(r(28.))
-                                                .border_1()
-                                                .border_color(rgba(0xffffff55))
-                                                .rounded(r(4.))
-                                                .bg(rgb(u32::from_str_radix(&color[1..], 16)
-                                                    .unwrap_or_default())),
-                                        )
-                                        .child(glyph("ChevronDown", 14.)),
+                                        self.popup_button(("color", i), Popup::Color(i), cx)
+                                            .gap(r(8.))
+                                            .h(r(40.))
+                                            .px(r(8.))
+                                            .border_1()
+                                            .border_color(self.theme().border)
+                                            .bg(self.theme().app)
+                                            .child(
+                                                div()
+                                                    .w(r(44.))
+                                                    .h(r(28.))
+                                                    .border_1()
+                                                    .border_color(rgba(0xffffff55))
+                                                    .rounded(r(4.))
+                                                    .bg(rgb(u32::from_str_radix(&color[1..], 16)
+                                                        .unwrap_or_default())),
+                                            )
+                                            .child(glyph("ChevronDown", 14.)),
                                     )
                                 },
                             ))

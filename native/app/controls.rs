@@ -98,9 +98,8 @@ pub(super) fn button(
         .cursor_pointer()
         .flex_shrink_0()
         .rounded(r(6.))
-        .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+        .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
             cx.stop_propagation();
-            this.anchor = e.position();
             this.activity = Instant::now();
             w.focus(&this.focus, cx);
             action(this, w, cx);
@@ -563,6 +562,10 @@ impl Render for Music {
         self.fullscreen = w.is_fullscreen();
         w.set_rem_size(px(16. * self.zoom));
         let t = self.theme();
+        self.input_colors.set(InputColors {
+            caret: t.text,
+            selection: t.selection,
+        });
         let small = self.small();
         let left = self.prefs.list_left;
         self.update_motion(w, cx);

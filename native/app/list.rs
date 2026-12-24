@@ -166,7 +166,7 @@ impl Music {
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, w, cx| {
                     this.selected = Some(at);
-                    this.anchor = e.position;
+                    this.anchor = Rc::new(Cell::new(Bounds::new(e.position, Size::default())));
                     this.show_popup(Popup::Song(index), w, cx);
                 }),
             )
@@ -225,35 +225,63 @@ impl Music {
         value: String,
         cx: &Cx,
     ) -> Control {
-        let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::default();
-        let anchor = bounds.clone();
-        button(id, cx, move |s, w, cx| {
-            let b = anchor.get();
-            s.anchor = point(b.left(), b.bottom() + px(6. * s.zoom));
-            s.show_popup(menu, w, cx);
-        })
-        .relative()
-        .child(read_bounds(bounds))
-        .min_w_0()
-        .flex_shrink(1.)
-        .h(r(28.))
-        .gap(r(6.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .when(!symbol.is_empty(), |d| {
-            d.child(glyph(symbol, if menu == Popup::Tags { 13. } else { 16. }))
-        })
-        .child(div().min_w_0().truncate().child(value))
-        .map(|d| {
-            animate(d, self.popup == Some(menu), move |d, f| {
-                let base = rgb(if menu == Popup::Sort {
-                    0xbaadc7
-                } else {
-                    0x9d8fa9
-                });
-                let color = mix(base.into(), rgb(0xead7e9).into(), f.hover.max(f.selected));
-                d.text_color(color).child(chevron(12., f.selected, color))
+        let t = self.theme();
+        let filtered = match menu {
+            Popup::Tags => !self.query.tags.is_empty(),
+            Popup::Collections => !self.query.collection.is_empty(),
+            _ => false,
+        };
+        let collection_count = (filtered && menu == Popup::Collections)
+            .then(|| self.collections.iter().find(|(name, _)| name == &value))
+            .flatten()
+            .map(|(_, n)| *n);
+        self.popup_button(id, menu, cx)
+            .tooltip(hint(value.clone()))
+            .aria_label(match menu {
+                Popup::Tags => "Filter by tag",
+                Popup::Collections => "Filter by collection",
+                _ => "Sort songs",
             })
-        })
+            .min_w_0()
+            .flex_shrink(1.)
+            .h(r(28.))
+            .gap(r(if self.width() <= 400. || menu == Popup::Sort {
+                5.
+            } else {
+                7.
+            }))
+            .when(menu != Popup::Sort, |d| d.pr(r(5.)))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(!symbol.is_empty(), |d| {
+                d.child(glyph(symbol, if menu == Popup::Tags { 13. } else { 16. }))
+            })
+            .child(div().min_w_0().truncate().child(value))
+            .when_some(collection_count, |d, n| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(rgb(0xcfa4c0))
+                        .bg(t.accent.opacity(0.07))
+                        .rounded(r(4.))
+                        .px(r(4.))
+                        .child(count(n)),
+                )
+            })
+            .map(|d| {
+                animate(d, self.popup == Some(menu), move |d, f| {
+                    let base = rgb(if menu == Popup::Sort {
+                        0xbaadc7
+                    } else {
+                        0x9d8fa9
+                    });
+                    let color = if filtered {
+                        t.text
+                    } else {
+                        mix(base.into(), rgb(0xead7e9).into(), f.hover.max(f.selected))
+                    };
+                    d.text_color(color).child(chevron(12., f.selected, color))
+                })
+            })
     }
     pub(super) fn list(&self, w: &Window, cx: &Cx) -> Div {
         let p = &self.prefs;
@@ -461,13 +489,18 @@ impl Music {
                 self.trigger(Popup::Tags, "tags", "Tag", tag, cx)
                     .max_w(relative(0.32)),
             )
-            .child(self.trigger(
-                Popup::Collections,
-                "collection",
-                "FolderHeart",
-                collection,
-                cx,
-            ))
+            .child(
+                row().min_w_0().flex_auto().justify_center().child(
+                    self.trigger(
+                        Popup::Collections,
+                        "collection",
+                        "FolderHeart",
+                        collection,
+                        cx,
+                    )
+                    .max_w_full(),
+                ),
+            )
             .child(
                 row()
                     .gap(r(5.))
@@ -494,6 +527,8 @@ impl Music {
                                 s.changed(cx);
                             },
                         )
+                        .ml(r(3.))
+                        .text_color(rgb(0x8d779e))
                         .size(r(25.)),
                     ),
             );
@@ -520,9 +555,13 @@ impl Music {
                 d.child(
                     row()
                         .flex_shrink_0()
-                        .gap(r(6.))
-                        .pb(r(8.))
-                        .text_color(t.pale)
+                        .gap(r(8.))
+                        .mb(r(8.))
+                        .px(r(8.))
+                        .py(r(5.))
+                        .rounded(r(4.))
+                        .bg(t.accent.opacity(0.04))
+                        .text_color(rgb(0xe0a8c7))
                         .child(div().flex_1().truncate().child(active))
                         .child(
                             button("clear-filters", cx, |s, w, cx| {
@@ -534,6 +573,8 @@ impl Music {
                                 s.requery(false, cx);
                             })
                             .gap(r(5.))
+                            .p(r(3.))
+                            .text_color(rgb(0xbd8da7))
                             .child("Clear filters")
                             .child(glyph("X", 12.)),
                         ),

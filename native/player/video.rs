@@ -47,6 +47,8 @@ impl Video {
             api,
             &[
                 (c"vo", c"libmpv"),
+                // Each extra frame thread can retain a full decoded frame, even on pause.
+                (c"vd-lavc-threads", c"4"),
                 (c"aid", c"no"),
                 (c"sid", c"no"),
                 (c"pause", c"yes"),
@@ -142,6 +144,14 @@ impl Video {
         let visible =
             self.visible && (1..=8192).contains(&view.width) && (1..=8192).contains(&view.height);
         self.renderer.frame(visible.then(|| view.clone()))
+    }
+}
+
+impl Drop for Video {
+    fn drop(&mut self) {
+        // Let mpv retire outstanding frames while the renderer still services
+        // callbacks. Freeing an active render context can stall on the last frame.
+        let _ = self.mpv.command(&[c"stop"]);
     }
 }
 

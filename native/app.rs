@@ -17,7 +17,7 @@ use crate::{
     Options,
     artwork::{self, Theme},
     engine::{self, Command, Engine},
-    input::TextInput,
+    input::{InputColors, TextInput},
     library,
     model::{Song, media_path},
     prefs::{self, Preferences, SORTS},
@@ -54,7 +54,7 @@ enum Popup {
     Cache,
     Reset,
     Song(usize),
-    Picker(&'static str),
+    Picker(&'static str, usize),
     Color(usize),
 }
 
@@ -75,6 +75,7 @@ enum Drag {
 
 pub struct Music {
     focus: FocusHandle,
+    input_colors: Rc<Cell<InputColors>>,
     search: Entity<TextInput>,
     filter: Entity<TextInput>,
     editor: Entity<TextInput>,
@@ -89,9 +90,9 @@ pub struct Music {
     filter_cursor: usize,
     filter_scroll: UniformListScrollHandle,
     scroll: UniformListScrollHandle,
-    anchor: Point<Pixels>,
+    anchor: Rc<Cell<Bounds<Pixels>>>,
     popup: Option<Popup>,
-    submenu: Option<bool>,
+    submenu: Option<menus::Submenu>,
     settings_visualizer: bool,
     expanded: HashSet<&'static str>,
     drag: Option<Drag>,
@@ -160,6 +161,41 @@ impl Drop for Music {
 }
 
 impl Music {
+    // Window close can release Music before app quit, or app quit can close
+    // the window. Start both joins on release and let GPUI's bounded quit
+    // phase wait for them in either order.
+    fn install_media_shutdown(cx: &Cx) {
+        let (pending, finished) = async_channel::bounded::<()>(1);
+        cx.on_release(move |app, cx| {
+            if let Some(engine) = app.engine.take() {
+                let pending = pending.clone();
+                cx.background_spawn(async move {
+                    drop(engine);
+                    drop(pending);
+                })
+                .detach();
+            }
+            // MPRIS joins a D-Bus thread. Windows and macOS controls stay
+            // on the UI thread that created them.
+            #[cfg(target_os = "linux")]
+            if let Some(services) = app.services.take() {
+                cx.background_spawn(async move {
+                    drop(services);
+                    drop(pending);
+                })
+                .detach();
+            }
+        })
+        .detach();
+        App::on_app_quit(cx, move |_| {
+            let finished = finished.clone();
+            async move {
+                let _ = finished.recv().await;
+            }
+        })
+        .detach();
+    }
+
     pub fn new(window: &mut Window, cx: &mut Cx, startup: Startup) -> Self {
         let Startup {
             config,
@@ -171,6 +207,7 @@ impl Music {
             playback,
         } = startup;
         let isolated = config.is_none();
+        Self::install_media_shutdown(cx);
         let query = Query {
             tag_all: true,
             sort: prefs.sort.clone(),
@@ -179,9 +216,14 @@ impl Music {
         };
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let search = cx.new(|cx| TextInput::new("Search songs or try length>=120", cx));
-        let filter = cx.new(|cx| TextInput::new("Search…", cx));
-        let editor = cx.new(|cx| TextInput::new("", cx));
+        let input_colors = Rc::new(Cell::default());
+        let search = cx
+            .new(|cx| TextInput::new("Search songs or try length>=120", input_colors.clone(), cx));
+        let filter = cx.new(|cx| {
+            TextInput::new("Search…", input_colors.clone(), cx)
+                .with_text_colors(rgb(0xe9ddec).into(), rgb(0x877291).into())
+        });
+        let editor = cx.new(|cx| TextInput::new("", input_colors.clone(), cx));
         cx.on_blur(&editor.focus_handle(cx), window, |s, _, cx| {
             s.commit_edit(cx)
         })
@@ -242,6 +284,7 @@ impl Music {
         });
         let mut app = Self {
             focus,
+            input_colors,
             search,
             filter,
             editor,
@@ -256,7 +299,7 @@ impl Music {
             filter_cursor: 0,
             filter_scroll: Default::default(),
             scroll: Default::default(),
-            anchor: Point::default(),
+            anchor: Default::default(),
             popup: None,
             submenu: None,
             settings_visualizer: false,

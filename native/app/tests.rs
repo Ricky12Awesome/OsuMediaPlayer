@@ -1,6 +1,56 @@
+use super::menus::Submenu;
 use super::{Music, Options, Popup};
 use gpui::{HeadlessAppContext, point, prelude::*, px, size};
 use std::sync::Arc;
+
+#[test]
+fn losing_focus_does_not_limit_playback_frames() {
+    // Headless draws bypass GPUI's frame pacer, so check the actual player window options.
+    let player = crate::player_window_options(Default::default());
+    let defaults = gpui::WindowOptions::default();
+    assert_eq!(player.inactive_frame_interval, None);
+    assert_eq!(
+        player.low_power_frame_interval,
+        defaults.low_power_frame_interval
+    );
+    assert_eq!(
+        player.thermal_frame_interval,
+        defaults.thermal_frame_interval
+    );
+}
+
+#[test]
+fn closing_saves_preferences_before_waiting_for_playback() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let config = directory.path().join("player.json");
+    let startup = super::Startup::prepare(Options {
+        library: Some(directory.path().to_owned()),
+        cache: Some(directory.path().join("cache")),
+        headless: true,
+        mute: true,
+    });
+    let updates = startup.playback.as_ref().unwrap().1.clone();
+    let mut cx = Headless::with_asset_source(
+        gpui_platform::current_text_system(),
+        Arc::new(crate::Assets),
+    );
+    cx.update(crate::init);
+    let win = cx.open_window(size(px(900.), px(700.)), |w, cx| {
+        cx.new(|cx| Music::new(w, cx, startup))
+    })?;
+    win.update(&mut cx, |s, w, cx| {
+        s.config = Some(config.clone());
+        s.prefs.volume = 0.23;
+        s.changed(cx);
+        w.remove_window();
+    })?;
+    // The headless dispatcher hasn't run the background cleanup task yet.
+    assert!(!updates.is_closed());
+    assert_eq!(super::Preferences::load(&config).volume, 0.23);
+    cx.run_until_parked();
+    assert!(updates.is_closed());
+    Ok(())
+}
 
 #[test]
 #[ignore = "requires the synthetic library and a headless graphics adapter"]
@@ -46,7 +96,12 @@ fn render_fixture() -> anyhow::Result<()> {
         "settings",
         "visualizer",
         "tags",
+        "tags-selected",
+        "collections",
+        "sort",
         "context",
+        "context-copy",
+        "context-open",
         "shortcuts",
         "debug",
         "small",
@@ -55,29 +110,49 @@ fn render_fixture() -> anyhow::Result<()> {
     .enumerate()
     {
         cx.run_until_parked();
+        use MouseButton::{Left, Right};
+        match *name {
+            "tags" => click(&mut cx, window, 1038., 145., Left),
+            "tags-selected" => click(&mut cx, window, 1070., 304., Left),
+            "collections" => {
+                click(&mut cx, window, 1070., 304., Left);
+                key(&mut cx, window, "escape");
+                click(&mut cx, window, 1160., 145., Left);
+            }
+            "sort" => {
+                key(&mut cx, window, "escape");
+                click(&mut cx, window, 1340., 145., Left);
+            }
+            "context" => {
+                click(&mut cx, window, 1340., 145., Left);
+                click(&mut cx, window, 1203., 887., Left);
+                click(&mut cx, window, 1201., 289., Right);
+            }
+            "context-copy" => move_mouse(&mut cx, window, 1270., 355.),
+            "context-open" => move_mouse(&mut cx, window, 1270., 387.),
+            _ => {}
+        }
+        move_mouse(&mut cx, window, 10., 10.);
         window.update(&mut cx, |s, w, cx| {
             assert_eq!(s.order.len(), 4, "{:?}", s.load_error);
             assert_eq!(s.song().unwrap().title, "Azure Orbit");
-            match i {
-                1 => s.prefs.settings_open = true,
-                2 => s.settings_visualizer = true,
-                3 => {
-                    s.anchor = point(px(1002.), px(166.));
-                    s.show_popup(Popup::Tags, w, cx);
-                }
-                4 => {
-                    s.prefs.settings_open = false;
-                    s.selected = Some(1);
-                    s.anchor = point(px(1201.), px(289.));
-                    s.show_popup(Popup::Song(s.order[1]), w, cx);
-                }
-                5 => s.show_popup(Popup::Shortcuts, w, cx),
-                6 => {
+            match *name {
+                "settings" => s.prefs.settings_open = true,
+                "visualizer" => s.settings_visualizer = true,
+                "tags" => assert_eq!(s.popup, Some(Popup::Tags)),
+                "tags-selected" => assert_eq!(s.query.tags, ["fixture"]),
+                "collections" => assert_eq!(s.popup, Some(Popup::Collections)),
+                "sort" => assert_eq!(s.popup, Some(Popup::Sort)),
+                "context" => assert_eq!(s.popup, Some(Popup::Song(s.order[1]))),
+                "context-copy" => assert_eq!(s.submenu, Some(Submenu::Copy)),
+                "context-open" => assert_eq!(s.submenu, Some(Submenu::Open)),
+                "shortcuts" => s.show_popup(Popup::Shortcuts, w, cx),
+                "debug" => {
                     s.popup = None;
                     s.prefs.debug = true;
                     s.load_debug(cx);
                 }
-                7 => {
+                "small" => {
                     s.prefs.debug = false;
                     w.resize(size(px(390.), px(730.)));
                 }
@@ -85,7 +160,7 @@ fn render_fixture() -> anyhow::Result<()> {
             }
             cx.notify();
         })?;
-        if i == 7 {
+        if *name == "small" {
             cx.simulate_window_scale_factor_change(window.into(), 1.);
         }
         for frame in 0..3 {
@@ -137,7 +212,14 @@ fn render_fixture() -> anyhow::Result<()> {
             pixel.swap(0, 2);
         }
         let dimensions = (size.width.0 as u32, size.height.0 as u32);
-        assert_eq!(dimensions, if i == 7 { (390, 730) } else { (1440, 920) });
+        assert_eq!(
+            dimensions,
+            if *name == "small" {
+                (390, 730)
+            } else {
+                (1440, 920)
+            }
+        );
         image::save_buffer(
             format!("test-results/{name}-native.png"),
             &bytes,
@@ -233,16 +315,19 @@ fn dispatch(cx: &mut Headless, win: WindowHandle<Music>, event: impl InputEvent)
     .unwrap();
     draw(cx, win);
 }
-fn click(cx: &mut Headless, win: WindowHandle<Music>, x: f32, y: f32, button: MouseButton) {
-    let position = point(px(x), px(y));
+fn move_mouse(cx: &mut Headless, win: WindowHandle<Music>, x: f32, y: f32) {
     dispatch(
         cx,
         win,
         MouseMoveEvent {
-            position,
+            position: point(px(x), px(y)),
             ..Default::default()
         },
     );
+}
+fn click(cx: &mut Headless, win: WindowHandle<Music>, x: f32, y: f32, button: MouseButton) {
+    let position = point(px(x), px(y));
+    move_mouse(cx, win, x, y);
     dispatch(
         cx,
         win,
@@ -363,10 +448,28 @@ fn interact_with_player() -> anyhow::Result<()> {
     })?;
     drag_caption(&mut cx, win)?;
     click(&mut cx, win, 1038., 145., Left);
-    win.update(&mut cx, |s, _, _| {
+    let tag_origin = win.update(&mut cx, |s, _, _| {
         assert_eq!(s.popup, Some(Popup::Tags));
         assert!(s.query.tag_all);
         assert_eq!(s.filter_cursor, 0);
+        s.anchor.get().bottom_left()
+    })?;
+    // Option clicks and changing the width of the trigger must leave the menu in place.
+    click(&mut cx, win, 1169., 229., Left);
+    click(&mut cx, win, 1070., 304., Left);
+    click(&mut cx, win, 1070., 336., Left);
+    win.update(&mut cx, |s, _, _| {
+        assert_eq!(s.query.tags, ["fixture", "azure"]);
+        assert!(!s.query.tag_all);
+        assert_eq!(s.popup, Some(Popup::Tags));
+        assert_eq!(s.anchor.get().bottom_left(), tag_origin);
+    })?;
+    click(&mut cx, win, 1210., 229., Left);
+    click(&mut cx, win, 1070., 267., Left);
+    win.update(&mut cx, |s, _, _| {
+        assert!(s.query.tags.is_empty());
+        assert!(s.query.tag_all);
+        assert_eq!(s.anchor.get().bottom_left(), tag_origin);
     })?;
     key(&mut cx, win, "down");
     key(&mut cx, win, "enter");
@@ -378,6 +481,19 @@ fn interact_with_player() -> anyhow::Result<()> {
     key(&mut cx, win, "enter");
     key(&mut cx, win, "escape");
     win.update(&mut cx, |s, _, _| assert!(s.query.tags.is_empty()))?;
+    click(&mut cx, win, 1340., 145., Left);
+    key(&mut cx, win, "up");
+    win.update(&mut cx, |s, _, _| {
+        assert_eq!(s.popup, Some(Popup::Sort));
+        assert_eq!(s.filter_cursor, 0);
+    })?;
+    key(&mut cx, win, "end");
+    key(&mut cx, win, "down");
+    win.update(&mut cx, |s, _, _| {
+        assert_eq!(s.filter_cursor, super::SORTS.len() - 1);
+        assert_eq!(s.prefs.sort, "title");
+    })?;
+    key(&mut cx, win, "escape");
     click(&mut cx, win, 1375., 289., Left);
     win.update(&mut cx, |s, _, _| {
         assert_eq!(s.prefs.favorites.len(), 1);
@@ -398,6 +514,21 @@ fn interact_with_player() -> anyhow::Result<()> {
     win.update(&mut cx, |s, _, _| {
         assert!(matches!(s.popup, Some(Popup::Song(_))))
     })?;
+    click(&mut cx, win, 1000., 335., Right);
+    win.update(&mut cx, |s, _, _| assert_eq!(s.popup, None))?;
+    click(&mut cx, win, 1160., 366., Right);
+    for (x, y, submenu) in [
+        (1220., 432., Some(Submenu::Copy)),
+        (1000., 430., Some(Submenu::Copy)),
+        (1220., 464., Some(Submenu::Open)),
+        (1220., 390., None),
+    ] {
+        move_mouse(&mut cx, win, x, y);
+        win.update(&mut cx, |s, _, _| {
+            assert_eq!(s.submenu, submenu);
+            assert_eq!(s.anchor.get().origin, point(px(1160.), px(366.)));
+        })?;
+    }
     key(&mut cx, win, "enter");
     win.update(&mut cx, |s, _, _| assert_eq!(s.queue.pending.len(), 1))?;
     click(&mut cx, win, 760., 885., Left);
@@ -447,6 +578,35 @@ fn interact_with_player() -> anyhow::Result<()> {
         assert_eq!(s.songs[s.order[0]].title, "Azure Orbit");
         assert_eq!(s.song().unwrap().title, "Emerald Current");
     })?;
+    // Exercise a long, virtualized tag list and a trigger that truncates beside Date added.
+    win.update(&mut cx, |s, _, cx| {
+        s.prefs.sort = "dateAdded".into();
+        s.tags = (0..40_423)
+            .map(|i| (format!("a very long tag name {i}"), 4_864))
+            .collect();
+        cx.notify();
+    })?;
+    draw(&mut cx, win);
+    click(&mut cx, win, 1038., 145., Left);
+    key(&mut cx, win, "pagedown");
+    key(&mut cx, win, "pagedown");
+    key(&mut cx, win, "enter");
+    win.update(&mut cx, |s, w, _| {
+        assert_eq!(s.query.tags, ["a very long tag name 15"]);
+        assert_eq!(s.anchor.get().bottom_left(), tag_origin);
+        w.resize(size(px(1320.), px(920.)));
+    })?;
+    cx.simulate_window_scale_factor_change(win.into(), 1.);
+    draw(&mut cx, win);
+    draw(&mut cx, win);
+    win.update(&mut cx, |s, _, _| {
+        assert_eq!(
+            s.anchor.get().bottom_left(),
+            tag_origin - point(px(120.), px(0.))
+        );
+    })?;
+    click(&mut cx, win, 950., 267., Left);
+    win.update(&mut cx, |s, _, _| assert!(s.query.tags.is_empty()))?;
     Ok(())
 }
 
@@ -502,16 +662,6 @@ fn control_feedback_and_panel_motion() -> anyhow::Result<()> {
         cx.advance_clock(std::time::Duration::from_millis(ms));
         draw(cx, win);
     };
-    let move_pointer = |cx: &mut Headless, x, y| {
-        dispatch(
-            cx,
-            win,
-            MouseMoveEvent {
-                position: point(px(x), px(y)),
-                ..Default::default()
-            },
-        );
-    };
     let rgb = |pixels: &[u8], x: usize, y: usize| [2, 1, 0].map(|i| pixels[4 * (y * 1440 + x) + i]);
     // Sample the colored area to the left of the white play glyph.
     let play = |cx: &mut Headless| {
@@ -522,16 +672,48 @@ fn control_feedback_and_panel_motion() -> anyhow::Result<()> {
     advance(&mut cx, 300);
     let normal = play(&mut cx);
     assert_eq!(normal, [255, 102, 170]);
-    move_pointer(&mut cx, 720., 887.);
+    move_mouse(&mut cx, win, 720., 887.);
     advance(&mut cx, 50);
     let during = play(&mut cx);
     advance(&mut cx, 150);
     let hover = play(&mut cx);
     assert_eq!(hover, [255, 133, 187]);
     assert!(normal[1] < during[1] && during[1] < hover[1], "{during:?}");
-    move_pointer(&mut cx, 800., 500.);
+    move_mouse(&mut cx, win, 800., 500.);
     advance(&mut cx, 200);
     assert_eq!(play(&mut cx), normal);
+
+    // An already focused field must pick up a theme change without reopening it.
+    click(&mut cx, win, 1038., 145., MouseButton::Left);
+    advance(&mut cx, 200);
+    let caret = |cx: &mut Headless| {
+        let shot = cx.capture_screenshot(win.into()).unwrap().into_bytes();
+        rgb(&shot, 1039, 181)
+    };
+    assert_eq!(caret(&mut cx), [255, 208, 229]);
+    win.update(&mut cx, |s, _, cx| {
+        s.prefs.dynamic = true;
+        s.palette.text = gpui::rgb(0x91ceff).into();
+        s.palette.selection = gpui::rgba(0x4080ffaa).into();
+        cx.notify();
+    })?;
+    draw(&mut cx, win);
+    assert_eq!(caret(&mut cx), [145, 206, 255]);
+    win.update(&mut cx, |s, w, cx| {
+        s.filter.update(cx, |input, cx| {
+            input.content = "fixture".into();
+            input.focus(w, cx);
+        });
+    })?;
+    draw(&mut cx, win);
+    let [red, _, blue] = caret(&mut cx);
+    assert!(blue > red + 80);
+    key(&mut cx, win, "escape");
+    win.update(&mut cx, |s, _, cx| {
+        s.prefs.dynamic = false;
+        cx.notify();
+    })?;
+    draw(&mut cx, win);
 
     let dragged = drag_caption(&mut cx, win)?;
     let caption = |cx: &mut Headless| win.update(cx, |s, _, _| s.motion.caption.bounds.get());
@@ -566,7 +748,7 @@ fn control_feedback_and_panel_motion() -> anyhow::Result<()> {
     // Check both halves of the circle even when clicking beyond its center.
     for (x, center, bars) in [(14.5, 22, 8), (385., 378, 256)] {
         click(&mut cx, win, x, 401., MouseButton::Left);
-        move_pointer(&mut cx, 800., 500.);
+        move_mouse(&mut cx, win, 800., 500.);
         advance(&mut cx, 200);
         win.update(&mut cx, |s, _, _| {
             assert_eq!(s.prefs.visualizer.bar_count, bars);
@@ -605,6 +787,49 @@ fn control_feedback_and_panel_motion() -> anyhow::Result<()> {
     win.update(&mut cx, |s, _, _| {
         assert_eq!(s.stage_bounds.get().size.width, px(967.));
     })?;
+    check_transport_alignment(&mut cx, win)?;
+    Ok(())
+}
+
+fn check_transport_alignment(cx: &mut Headless, win: WindowHandle<Music>) -> anyhow::Result<()> {
+    for width in [1440usize, 851, 761, 600, 521, 390] {
+        win.update(cx, |s, w, cx| {
+            s.prefs.dynamic = false;
+            s.prefs.controls_left = false;
+            w.resize(size(px(width as f32), px(730.)));
+            cx.notify();
+        })?;
+        cx.simulate_window_scale_factor_change(win.into(), 1.);
+        draw(cx, win);
+        draw(cx, win);
+        let height = win.update(cx, |s, _, _| s.transport_height() as usize)?;
+        let pixels = cx.capture_screenshot(win.into())?.into_bytes();
+        let x = width / 2;
+        let y = 730 - height / 2;
+        // Measure visible glyphs, since symmetric hit targets can hide biased icon padding.
+        let bright = |x, y| pixels[4 * (y * width + x) + 2] > 120;
+        let middle = |range: std::ops::Range<usize>, lit: &dyn Fn(usize) -> bool| {
+            let mut span = range.filter(|&i| lit(i));
+            (span.next().unwrap() + span.next_back().unwrap() + 1) as f32 / 2.
+        };
+        let play_x = middle(x - 21..x + 21, &|i| bright(i, y));
+        let play_y = middle(y - 24..y + 24, &|i| bright(x, i));
+        let limit = if width <= 760 { 46 } else { 60 };
+        let previous = middle(x - limit..x - 21, &|i| bright(i, y));
+        let next = middle(x + 21..x + limit, &|i| bright(i, y));
+        assert!(
+            (play_x - width as f32 / 2.).abs() <= 1.,
+            "width {width}, play x {play_x}"
+        );
+        assert!(
+            (play_y - y as f32).abs() <= 1.,
+            "width {width}, play y {play_y}"
+        );
+        assert!(
+            (previous + next - 2. * play_x).abs() <= 2.,
+            "width {width}, previous {previous}, play {play_x}, next {next}"
+        );
+    }
     Ok(())
 }
 

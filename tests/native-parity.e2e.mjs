@@ -93,12 +93,28 @@ try {
   await capture("visualizer");
   await page.locator(".facet-picker-trigger").first().click();
   await capture("tags");
+  const tag = page
+    .locator(".facet-picker-viewport .facet-picker-option")
+    .first();
+  await tag.click();
+  await capture("tags-selected");
+  await tag.click();
   await page.keyboard.press("Escape");
+  await page.locator(".facet-picker-trigger").last().click();
+  await capture("collections");
+  await page.keyboard.press("Escape");
+  await page.locator(".sort-picker-trigger").click();
+  await capture("sort");
+  await page.locator(".sort-picker-trigger").click();
   await page
     .getByRole("button", { name: "Hide settings", exact: true })
     .click();
   await page.locator(".song-row").nth(1).click({ button: "right" });
   await capture("context");
+  await page.locator(".song-context-parent").first().hover();
+  await capture("context-copy");
+  await page.locator(".song-context-parent").last().hover();
+  await capture("context-open");
   await page.keyboard.press("Escape");
   await page
     .getByRole("button", { name: "Keyboard shortcuts", exact: true })

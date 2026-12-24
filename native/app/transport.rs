@@ -43,7 +43,7 @@ impl Music {
                     .rounded_full()
                     .bg(mix(t.accent, t.bright, hover))
                     .text_color(white())
-                    .when(!playing, |d| d.pl(r(3.)))
+                    .when(!playing, |d| d.pl(r(2.)))
                     .shadow(vec![BoxShadow {
                         inset: false,
                         color: t.accent.opacity(0.4 - 0.17 * hover),
@@ -94,7 +94,6 @@ impl Music {
                 })
                 .w(r(n))
                 .h(r(if tiny { 24. } else { 27. }))
-                .pr(r(if tiny { 4. } else { 6. }))
                 .text_color(rgb(0xcabbce))
                 .when(disabled, |s| s.opacity(0.35)),
             )
@@ -105,7 +104,6 @@ impl Music {
                 })
                 .w(r(n))
                 .h(r(if tiny { 24. } else { 27. }))
-                .pr(r(if tiny { 4. } else { 6. }))
                 .text_color(rgb(0xcabbce))
                 .when(disabled, |s| s.opacity(0.35)),
             )
@@ -158,7 +156,7 @@ impl Music {
         row()
             .justify_end()
             .gap(r(if tiny { 3. } else { 7. }))
-            .flex_shrink_0()
+            .min_w_0()
             .child(
                 icon("queue", "ListMusic", icon_size, cx, |s, w, cx| {
                     s.show_popup(Popup::Queue, w, cx)
@@ -244,6 +242,7 @@ impl Music {
                     .relative()
                     .h(r(22.))
                     .w(r(volume_width))
+                    .min_w(r(32.))
                     .cursor_pointer()
                     .child(read_bounds(bounds.clone()))
                     .on_mouse_down(
@@ -265,7 +264,8 @@ impl Music {
                     .child(
                         div()
                             .absolute()
-                            .left(r((volume_width - 6.) * volume))
+                            .left(relative(volume))
+                            .ml(r(-6. * volume))
                             .size(r(6.))
                             .rounded_full()
                             .bg(t.pale),
@@ -467,6 +467,7 @@ impl Music {
             });
         let controls = self.playback_buttons(cx);
         let extras = self.extras(cx);
+        let compact = self.width() <= 850.;
         let mut bar = row()
             .relative()
             .h(r(height))
@@ -475,34 +476,35 @@ impl Music {
             .bg(t.transport)
             .border_t_1()
             .border_color(t.border)
-            .px(r(if self.small() { 12. } else { 24. }))
-            .pt(r(6.))
-            .gap(r(if self.small() { 8. } else { 24. }));
+            .px(r(if compact { 12. } else { 24. }))
+            .pb(px(1.)) // Balance the top border.
+            .gap(r(if compact { 8. } else { 24. }));
         if narrow {
             bar = bar
                 .flex_col()
+                .justify_center()
                 .gap_0()
-                .pt(r(12.))
-                .pb(r(6.))
                 .px(r(if self.width() <= 400. { 13. } else { 12. }))
                 .child(song.w_full().h(r(34.)).flex_shrink_0())
                 .child(controls.h(r(34.)).when(left, |d| d.self_start().ml(r(30.))))
                 .child(extras.h(r(34.)).self_end());
+        } else if left {
+            bar = bar
+                .child(row().flex_1().min_w_0().child(controls))
+                .child(row().flex_1().min_w_0().justify_center().child(song))
+                .child(
+                    row()
+                        .flex_1()
+                        .min_w(r(if self.small() { 196. } else { 266. }))
+                        .justify_end()
+                        .child(extras),
+                );
         } else {
-            let a = row().flex_1().min_w_0();
-            let b = row().flex_1().min_w_0().justify_center();
-            bar = if left {
-                bar.child(a.child(controls)).child(b.child(song))
-            } else {
-                bar.child(a.child(song)).child(b.child(controls))
-            };
-            bar = bar.child(
-                row()
-                    .flex_1()
-                    .min_w(r(if self.small() { 196. } else { 266. }))
-                    .justify_end()
-                    .child(extras),
-            );
+            // Give both sides equal space, regardless of the title or toolbar width.
+            bar = bar
+                .child(row().flex_1().min_w_0().child(song))
+                .child(controls)
+                .child(row().flex_1().min_w_0().justify_end().child(extras));
         }
         bar.child(self.scrubber(cx))
     }

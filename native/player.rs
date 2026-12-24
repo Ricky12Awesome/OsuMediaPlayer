@@ -26,9 +26,10 @@ pub struct Snapshot {
 pub struct Player {
     api: Arc<Api>,
     muted: bool,
+    // Release the visualizer's temporary audio before any device shutdown can stall.
+    analysis: Option<Analysis>,
     audio: Option<Mpv>,
     video: Option<Video>,
-    analysis: Option<Analysis>,
     analysis_source: Option<PathBuf>,
     volume: f64,
     speed: f64,
@@ -47,9 +48,9 @@ impl Player {
         Ok(Self {
             api: Api::load()?,
             muted,
+            analysis: None,
             audio: None,
             video: None,
-            analysis: None,
             analysis_source: None,
             volume: 1.0,
             speed: 1.0,

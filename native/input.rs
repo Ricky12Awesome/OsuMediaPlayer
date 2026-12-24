@@ -1,13 +1,13 @@
 // Adapted from Zed Industries' GPUI examples/input.rs (Apache-2.0).
 // See assets/GPUI-LICENSE. Single-line, horizontally scrolling search fields.
-use std::ops::Range;
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
-    point, prelude::*, px, relative, rems, rgb, rgba, size,
+    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
+    fill, point, prelude::*, px, relative, rems, rgb, size,
 };
 
 use unicode_segmentation::*;
@@ -33,7 +33,16 @@ actions!(
 #[cfg(target_os = "macos")]
 actions!(text_input, [ShowCharacterPalette]);
 
+#[derive(Clone, Copy, Default)]
+pub struct InputColors {
+    pub caret: Hsla,
+    pub selection: Hsla,
+}
+
 pub struct TextInput {
+    colors: Rc<Cell<InputColors>>,
+    text_color: Hsla,
+    placeholder_color: Hsla,
     focus_handle: FocusHandle,
     pub content: SharedString,
     pub placeholder: SharedString,
@@ -46,8 +55,15 @@ pub struct TextInput {
 }
 
 impl TextInput {
-    pub fn new(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        placeholder: &'static str,
+        colors: Rc<Cell<InputColors>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
+            colors,
+            text_color: rgb(0xf2ebf7).into(),
+            placeholder_color: rgb(0x84798f).into(),
             focus_handle: cx.focus_handle(),
             content: "".into(),
             placeholder: placeholder.into(),
@@ -58,6 +74,12 @@ impl TextInput {
             last_bounds: None,
             is_selecting: false,
         }
+    }
+
+    pub fn with_text_colors(mut self, text: Hsla, placeholder: Hsla) -> Self {
+        self.text_color = text;
+        self.placeholder_color = placeholder;
+        self
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -528,7 +550,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), rgb(0x84798f).into())
+            (input.placeholder.clone(), input.placeholder_color)
         } else {
             (content, style.color)
         };
@@ -575,16 +597,18 @@ impl Element for TextElement {
 
         let cursor_pos = line.x_for_index(cursor);
         let mut bounds = bounds;
-        bounds.origin.x -= (cursor_pos - bounds.size.width + px(2.)).max(px(0.));
+        let colors = input.colors.get();
+        let caret_width = px(1.);
+        bounds.origin.x -= (cursor_pos - bounds.size.width + caret_width).max(px(0.));
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
                 Some(fill(
                     Bounds::new(
                         point(bounds.left() + cursor_pos, bounds.top()),
-                        size(px(2.), bounds.bottom() - bounds.top()),
+                        size(caret_width, bounds.size.height),
                     ),
-                    rgb(0xff85bb),
+                    colors.caret,
                 )),
             )
         } else {
@@ -600,7 +624,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0xff66aa66),
+                    colors.selection,
                 )),
                 None,
             )
@@ -691,7 +715,7 @@ impl Render for TextInput {
             .min_w_0()
             .overflow_hidden()
             .line_height(rems(1.5))
-            .text_color(rgb(0xf2ebf7))
+            .text_color(self.text_color)
             .child(TextElement { input: cx.entity() })
     }
 }

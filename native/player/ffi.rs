@@ -4,7 +4,7 @@ use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     path::Path,
     ptr::{self, NonNull},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 #[repr(C)]
@@ -49,16 +49,16 @@ macro_rules! mpv_api {
         pub(super) struct Api {
             $($name: $ty,)+
             owner: std::thread::Thread,
-            _library: Library,
+            library: Arc<Library>,
         }
 
         impl Api {
-            fn bind(library: Library) -> Result<Self> {
+            fn bind(library: Arc<Library>) -> Result<Self> {
                 unsafe {
                     Ok(Self {
                         $($name: *library.get(concat!("mpv_", stringify!($name), "\0").as_bytes())?,)+
                         owner: std::thread::current(),
-                        _library: library,
+                        library,
                     })
                 }
             }
@@ -89,6 +89,13 @@ mpv_api! {
 
 impl Api {
     pub fn load() -> Result<Arc<Self>> {
+        // A slow decoder can outlive GPUI's quit deadline. Keep the library
+        // mapped through native exit handlers, but bind each caller's wake
+        // callback to its own thread (playback and metadata probes differ).
+        static LIBRARY: OnceLock<Arc<Library>> = OnceLock::new();
+        if let Some(library) = LIBRARY.get() {
+            return Self::bind(library.clone()).map(Arc::new);
+        }
         let names: &[&str] = if cfg!(target_os = "windows") {
             &["libmpv-2.dll", "mpv-2.dll"][..]
         } else if cfg!(target_os = "macos") {
@@ -105,9 +112,11 @@ impl Api {
         for name in names {
             match unsafe { Library::new(*name) }
                 .map_err(anyhow::Error::from)
+                .map(Arc::new)
                 .and_then(Self::bind)
             {
                 Ok(api) if unsafe { (api.client_api_version)() } >> 16 == 2 => {
+                    LIBRARY.get_or_init(|| api.library.clone());
                     return Ok(Arc::new(api));
                 }
                 Ok(_) => errors.push(format!("{name}: incompatible client API")),
@@ -129,6 +138,22 @@ impl Api {
         }
         Ok(())
     }
+}
+
+#[test]
+#[ignore = "requires libmpv2"]
+fn library_outlives_clients_but_wakeups_follow_the_calling_thread() {
+    let first = Api::load().unwrap();
+    let library = Arc::downgrade(&first.library);
+    drop(first);
+    let retained = library.upgrade().expect("libmpv unloaded between clients");
+    std::thread::spawn(move || {
+        let next = Api::load().unwrap();
+        assert!(Arc::ptr_eq(&retained, &next.library));
+        assert_eq!(next.owner.id(), std::thread::current().id());
+    })
+    .join()
+    .unwrap();
 }
 
 pub(super) enum PlaybackEvent {

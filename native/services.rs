@@ -193,6 +193,71 @@ fn cover_url(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mpris_shutdown_with_pending_updates() -> anyhow::Result<()> {
+        use std::{process::Command, time::Instant};
+
+        // Keep test metadata and transport events off the user's session bus.
+        const CHILD: &str = "OMP_PRIVATE_MPRIS_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let result = Command::new("dbus-run-session")
+                .arg("--")
+                .arg(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "services::tests::mpris_shutdown_with_pending_updates",
+                ])
+                .env(CHILD, "1")
+                .status();
+            if matches!(&result, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+                eprintln!("Skipping MPRIS integration test without dbus-run-session");
+                return Ok(());
+            }
+            assert!(result?.success());
+            return Ok(());
+        }
+
+        let (tx, rx) = async_channel::bounded(1);
+        let mut services = Services::new(None, tx);
+        let controls = services.media.as_mut().expect("MPRIS service");
+        let start = Instant::now();
+        loop {
+            let reply = Command::new("dbus-send")
+                .args([
+                    "--session",
+                    "--print-reply",
+                    "--reply-timeout=500",
+                    "--dest=org.mpris.MediaPlayer2.OsuMediaPlayer",
+                    "/org/mpris/MediaPlayer2",
+                    "org.mpris.MediaPlayer2.Player.PlayPause",
+                ])
+                .output()?;
+            if reply.status.success() {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "MPRIS registration failed"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(matches!(rx.try_recv(), Ok(MediaControlEvent::Toggle)));
+        for seconds in 0..4 {
+            controls.set_playback(MediaPlayback::Playing {
+                progress: Some(MediaPosition(Duration::from_secs(seconds))),
+            })?;
+        }
+        let start = Instant::now();
+        drop(services);
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "slow MPRIS shutdown: {:?}",
+            start.elapsed()
+        );
+        Ok(())
+    }
+
     #[test]
     fn validates_media_seconds() {
         assert_eq!(media_time(1.25), Some(Duration::from_millis(1250)));
