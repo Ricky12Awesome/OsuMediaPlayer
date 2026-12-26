@@ -5,7 +5,7 @@ use std::{
 };
 
 /// The first media file of this kind and extension in the generated library.
-fn fixture(kind: &str, extension: &str) -> PathBuf {
+pub(super) fn fixture(kind: &str, extension: &str) -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/environment");
     let manifest = std::fs::read(root.join("manifest.json")).unwrap();
     let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
@@ -262,5 +262,40 @@ fn visualizer_survives_a_seek_during_a_decode() {
         thread::sleep(Duration::from_micros(round * 200));
         player.seek(9.2);
         wait(&mut player, |player, _| !player.signals(2048).0.is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires the generated tests/environment fixture and libmpv2"]
+fn a_video_appears_with_the_right_frame() {
+    // Every image shown while paused must be the one for the paused position.
+    let settle = |player: &mut Player| {
+        let mut images: Vec<Arc<RenderImage>> = Vec::new();
+        let mut settled = None::<Instant>;
+        wait(player, |player, _| {
+            if let Some(image) = frame(player, 320, 180) {
+                images.push(image);
+                settled = Some(Instant::now());
+            }
+            settled.is_some_and(|time| time.elapsed() > Duration::from_millis(150))
+        });
+        let last = images.last().unwrap().as_bytes(0).unwrap();
+        assert!(last.as_chunks::<4>().0.iter().any(|p| p[..3] != [0, 0, 0]));
+        for (index, image) in images.iter().enumerate() {
+            let image = image.as_bytes(0).unwrap();
+            let changed = image.iter().zip(last).filter(|(a, b)| a != b).count();
+            assert_eq!(changed, 0, "image {index} of {}", images.len());
+        }
+    };
+    let (audio, video) = (fixture("audio", ".mp3"), fixture("video", ".mp4"));
+    let mut player = Player::new(true).unwrap();
+    for _ in 0..4 {
+        // The video covers the first five seconds of the audio.
+        player.load(&audio, Some(&video), -5., 4.5, true).unwrap();
+        settle(&mut player);
+        player.seek(7.);
+        wait(&mut player, |player, _| !player.video_visible());
+        player.seek(1.);
+        settle(&mut player);
     }
 }

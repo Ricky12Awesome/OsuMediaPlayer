@@ -109,7 +109,7 @@ impl Analysis {
                     }
                 }
                 PlaybackEvent::Error(error) => anyhow::bail!("{error}"),
-                PlaybackEvent::Loaded => {}
+                PlaybackEvent::Loaded | PlaybackEvent::Restarted => {}
             }
         }
         let Some(start) = self.start.filter(|&start| covers(start)) else {

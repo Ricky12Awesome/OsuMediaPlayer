@@ -14,6 +14,7 @@ const EVENT_NONE: c_int = 0;
 const EVENT_SHUTDOWN: c_int = 1;
 const EVENT_END_FILE: c_int = 7;
 const EVENT_FILE_LOADED: c_int = 8;
+const EVENT_PLAYBACK_RESTART: c_int = 21;
 const END_FILE_REASON_EOF: c_int = 0;
 const END_FILE_REASON_ERROR: c_int = 4;
 const RENDER_PARAM_API_TYPE: c_int = 1;
@@ -176,6 +177,8 @@ fn library_outlives_clients_but_wakeups_follow_the_calling_thread() {
 
 pub(super) enum PlaybackEvent {
     Loaded,
+    /// The first frame or sample after loading or seeking is out.
+    Restarted,
     Eof,
     Error(String),
 }
@@ -332,6 +335,7 @@ impl Mpv {
                     }
                 }
                 EVENT_FILE_LOADED => events.push(PlaybackEvent::Loaded),
+                EVENT_PLAYBACK_RESTART => events.push(PlaybackEvent::Restarted),
                 _ => {}
             }
         }

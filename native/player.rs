@@ -177,7 +177,7 @@ impl Player {
                         self.error = Some(format!("Audio playback: {error}"));
                     }
                     // keep-open holds the file at its end, which eof-reached reports.
-                    PlaybackEvent::Eof => {}
+                    PlaybackEvent::Eof | PlaybackEvent::Restarted => {}
                 }
             }
             let mut eof = false;

@@ -33,9 +33,11 @@ pub(super) struct Video {
     offset: f64,
     loaded: bool,
     duration: Option<f64>,
-    visible: bool,
+    in_range: bool,
+    // mpv has a frame from the current stay in range. Before that it renders black,
+    // or the last frame of the previous stay.
+    ready: bool,
     paused: bool,
-    eof: bool,
     resync: bool,
     last_sync: Option<Instant>,
     cover: bool,
@@ -51,6 +53,8 @@ impl Video {
             (c"sid", c"no"),
             (c"pause", c"yes"),
             (c"keep-open", c"yes"),
+            // Pausing at the end would leave the video paused after seeking back.
+            (c"keep-open-pause", c"no"),
         ])?;
         let renderer = Renderer::new(mpv.render_context()?)?;
         mpv.load(path, (position - offset).max(0.0))?;
@@ -60,9 +64,9 @@ impl Video {
             offset,
             loaded: false,
             duration: None,
-            visible: false,
+            in_range: false,
+            ready: false,
             paused: true,
-            eof: false,
             resync: true,
             last_sync: None,
             cover: false,
@@ -76,40 +80,44 @@ impl Video {
                     self.loaded = true;
                     self.duration = self.mpv.number(c"duration");
                 }
-                PlaybackEvent::Eof => self.eof = true,
+                PlaybackEvent::Restarted => self.ready = true,
+                // keep-open holds the file at its end.
+                PlaybackEvent::Eof => {}
                 PlaybackEvent::Error(error) => anyhow::bail!("{error}"),
             }
         }
         let target = audio_position - self.offset;
-        self.visible =
+        self.in_range =
             self.loaded && target >= 0.0 && self.duration.is_none_or(|duration| target < duration);
-        if self.visible {
+        if self.in_range {
             let check = !paused
-                && !self.eof
                 && self
                     .last_sync
                     .is_none_or(|time| time.elapsed() >= RESYNC_INTERVAL);
             if check || self.resync {
                 self.last_sync = Some(Instant::now());
             }
-            if self.resync
-                || (check
-                    && self
-                        .mpv
-                        .number(c"time-pos")
-                        .is_some_and(|position| (target - position).abs() > MAX_DRIFT))
-            {
+            if self.resync || (check && self.drifted(target)) {
                 self.mpv.seek(target)?;
                 self.resync = false;
-                self.eof = false;
             }
         } else {
             self.resync = true;
+            self.ready = false;
         }
-        self.set_paused(paused || !self.visible || self.eof)
+        self.set_paused(paused || !self.in_range)
     }
 
-    pub fn set_paused(&mut self, paused: bool) -> Result<()> {
+    fn drifted(&self, target: f64) -> bool {
+        // A container can outlast its video stream. There is no later frame to seek to then.
+        !self.mpv.boolean(c"eof-reached").unwrap_or(false)
+            && self
+                .mpv
+                .number(c"time-pos")
+                .is_some_and(|position| (target - position).abs() > MAX_DRIFT)
+    }
+
+    fn set_paused(&mut self, paused: bool) -> Result<()> {
         if paused != self.paused {
             self.mpv.set(c"pause", flag(paused))?;
             self.paused = paused;
@@ -119,11 +127,10 @@ impl Video {
 
     pub fn seek(&mut self) {
         self.resync = true;
-        self.visible = false;
     }
 
     pub fn visible(&self) -> bool {
-        self.visible
+        self.in_range && self.ready
     }
 
     pub fn frame(&mut self, view: &Arc<VideoView>) -> Result<Option<Arc<RenderImage>>> {
@@ -133,7 +140,7 @@ impl Video {
             self.cover = view.cover;
         }
         let visible =
-            self.visible && (1..=8192).contains(&view.width) && (1..=8192).contains(&view.height);
+            self.visible() && (1..=8192).contains(&view.width) && (1..=8192).contains(&view.height);
         self.renderer.frame(visible.then(|| view.clone()))
     }
 }
@@ -260,4 +267,39 @@ fn render(
     let frame = ImageFrame::from_bgra(width, height, bgra, Duration::ZERO)
         .map_err(|error| anyhow::anyhow!("GPUI video frame: {error:?}"))?;
     Ok(Arc::new(RenderImage::from_frames([frame])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the generated tests/environment fixture and libmpv2"]
+    fn plays_again_after_running_out_of_frames() {
+        let path = crate::player::tests::fixture("video", ".mp4");
+        let mut video = Video::new(&path, 0., 9.5).unwrap();
+        let view = Arc::new(VideoView {
+            width: 96,
+            height: 64,
+            ..Default::default()
+        });
+        let mut play = |from: f64, seconds: f64| {
+            let start = Instant::now();
+            let mut frames = 0;
+            while start.elapsed().as_secs_f64() < seconds {
+                // Containers can claim to outlast their video stream.
+                video.duration = None;
+                video
+                    .sync(from + start.elapsed().as_secs_f64(), false)
+                    .unwrap();
+                frames += usize::from(video.frame(&view).unwrap().is_some());
+                thread::sleep(Duration::from_millis(4));
+            }
+            video.seek();
+            frames
+        };
+        play(9.5, 1.);
+        let frames = play(1., 1.5);
+        assert!(frames > 10, "{frames} frames in 1.5 s of a 12 fps video");
+    }
 }
