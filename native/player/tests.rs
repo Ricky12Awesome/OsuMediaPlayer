@@ -200,3 +200,48 @@ fn visualizer_tracks_audio_through_video_and_analysis_window_changes() {
         (state.position - 0.5).abs() < 0.05 && !player.signals(8192).1.is_empty()
     });
 }
+
+#[test]
+#[ignore = "requires the generated tests/environment fixture and libmpv2"]
+fn a_song_ends_after_its_last_sample_and_stays_at_the_end() {
+    let mut player = Player::new(true).unwrap();
+    player
+        .load(&fixture("audio", ".mp3"), None, 0., 9., false)
+        .unwrap();
+    let mut started = None;
+    wait(&mut player, |_, state| {
+        if state.duration > 0. && started.is_none() {
+            started = Some((Instant::now(), state.duration - state.position));
+        }
+        state.ended
+    });
+    let (start, remaining) = started.unwrap();
+    // mpv can report the end while its output still holds a quarter of a second.
+    let heard = start.elapsed().as_secs_f64();
+    assert!(heard > remaining - 0.1, "heard {heard} of {remaining} s");
+    for _ in 0..20 {
+        let state = player.tick();
+        assert!(state.paused && !state.ended);
+        assert_eq!(state.position, state.duration);
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+#[ignore = "requires the generated tests/environment fixture and libmpv2"]
+fn visualizer_survives_a_seek_during_a_decode() {
+    let mut player = Player::new(true).unwrap();
+    player
+        .load(&fixture("audio", ".mp3"), None, 0., 0., true)
+        .unwrap();
+    wait(&mut player, |_, state| state.duration > 0.);
+    for round in 0..40 {
+        // Abandon the first window at a different point of its decode each time.
+        player.clear_analysis();
+        player.seek(0.5);
+        player.signals(2048);
+        thread::sleep(Duration::from_micros(round * 200));
+        player.seek(9.2);
+        wait(&mut player, |player, _| !player.signals(2048).0.is_empty());
+    }
+}

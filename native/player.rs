@@ -196,20 +196,22 @@ impl Player {
                     }
                 }
             }
+            let eof = event_eof || audio.boolean(c"eof-reached").unwrap_or(false);
             if self.loaded {
                 self.duration = audio.number(c"duration").unwrap_or(self.duration);
                 if self.requested_seek.is_none() {
-                    self.position = audio.number(c"time-pos").unwrap_or(self.position);
+                    // The clock stops short of the duration, which would make the song look unfinished.
+                    self.position = if eof && self.duration > 0.0 {
+                        self.duration
+                    } else {
+                        audio.number(c"time-pos").unwrap_or(self.position)
+                    };
                 }
             }
-            let eof = event_eof || audio.boolean(c"eof-reached").unwrap_or(false);
             ended = eof && !self.eof;
             self.eof = eof;
             if ended {
                 self.paused = true;
-                if self.duration > 0.0 {
-                    self.position = self.duration;
-                }
             }
         }
         self.apply_seek();

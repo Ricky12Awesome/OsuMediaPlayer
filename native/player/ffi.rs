@@ -132,8 +132,9 @@ impl Api {
                 .map(Arc::new)
                 .and_then(Self::bind)
             {
-                Ok(api) if unsafe { (api.client_api_version)() } >> 16 == 2 => {
-                    LIBRARY.get_or_init(|| api.library.clone());
+                Ok(mut api) if unsafe { (api.client_api_version)() } >> 16 == 2 => {
+                    // Another thread may have loaded it first.
+                    api.library = LIBRARY.get_or_init(|| api.library.clone()).clone();
                     return Ok(Arc::new(api));
                 }
                 Ok(_) => errors.push(format!("{name}: incompatible client API")),
@@ -204,6 +205,9 @@ impl Mpv {
                 cr#"protocol_whitelist=pipe,format_whitelist="aac,ac3,aiff,ape,asf,avi,dts,eac3,flac,flv,matroska,webm,mov,mp3,mpeg,mpegts,ogg,wav,wv""#,
             ),
             (c"idle", c"yes"),
+            // The default keeps the output open for a next file. It then reports the end while
+            // the last quarter second still plays, and writes one decoded window into another's file.
+            (c"gapless-audio", c"no"),
             (c"hr-seek", c"yes"),
             (c"terminal", c"no"),
             (c"input-default-bindings", c"no"),
