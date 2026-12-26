@@ -1,15 +1,15 @@
-import { copyFile, mkdir, realpath, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync } from "node:fs";
+import { copyFile, mkdir, realpath, rename, stat } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { parseArgs as parseFlags } from "node:util";
 import Realm from "realm";
-import type { Beatmap, BeatmapSet } from "./client-model";
-import { Schema } from "./client-model";
+import { type BeatmapSet, createBeatmapSet } from "./client-model.ts";
 import {
   defaultLazerInstallPath,
   hashedFilePath,
   isAssetHash,
   resolveLazerInstallPath,
-} from "./lazer-path";
+} from "./lazer-path.ts";
 
 type Options = {
   query?: string;
@@ -17,64 +17,6 @@ type Options = {
   onlineIds?: number[];
   hashes?: string[];
 };
-
-function copyBeatmap(map: Beatmap) {
-  const metadata = map.Metadata;
-  return {
-    ID: map.ID,
-    DifficultyName: map.DifficultyName,
-    Status: map.Status,
-    OnlineID: map.OnlineID,
-    Length: map.Length,
-    BPM: map.BPM,
-    Hash: map.Hash,
-    StarRating: map.StarRating,
-    MD5Hash: map.MD5Hash,
-    OnlineMD5Hash: map.OnlineMD5Hash,
-    LastLocalUpdate: map.LastLocalUpdate,
-    LastOnlineUpdate: map.LastOnlineUpdate,
-    Hidden: map.Hidden,
-    EndTimeObjectCount: map.EndTimeObjectCount,
-    TotalObjectCount: map.TotalObjectCount,
-    LastPlayed: map.LastPlayed,
-    BeatDivisor: map.BeatDivisor,
-    EditorTimestamp: map.EditorTimestamp,
-    Difficulty: map.Difficulty
-      ? {
-          DrainRate: map.Difficulty.DrainRate,
-          CircleSize: map.Difficulty.CircleSize,
-          OverallDifficulty: map.Difficulty.OverallDifficulty,
-          ApproachRate: map.Difficulty.ApproachRate,
-          SliderMultiplier: map.Difficulty.SliderMultiplier,
-          SliderTickRate: map.Difficulty.SliderTickRate,
-        }
-      : undefined,
-    UserSettings: map.UserSettings
-      ? { Offset: map.UserSettings.Offset }
-      : undefined,
-    Metadata: metadata
-      ? {
-          Title: metadata.Title,
-          TitleUnicode: metadata.TitleUnicode,
-          Artist: metadata.Artist,
-          ArtistUnicode: metadata.ArtistUnicode,
-          Author: metadata.Author
-            ? {
-                OnlineID: metadata.Author.OnlineID,
-                Username: metadata.Author.Username,
-                CountryCode: metadata.Author.CountryCode,
-              }
-            : undefined,
-          Source: metadata.Source,
-          Tags: metadata.Tags,
-          PreviewTime: metadata.PreviewTime,
-          AudioFile: metadata.AudioFile,
-          BackgroundFile: metadata.BackgroundFile,
-          UserTags: [...metadata.UserTags],
-        }
-      : undefined,
-  };
-}
 
 function matchesQuery(set: BeatmapSet, query: string): boolean {
   return set.Beatmaps.some((map) =>
@@ -132,18 +74,15 @@ export async function addTestTracks(
   await stat(join(sourcePath, "client.realm"));
   await stat(join(environmentPath, "client.realm"));
 
+  // Neither side gets a schema. osu!lazer raises its schema version between
+  // releases, and Realm rejects a schema that does not match the file.
   const source = new Realm({
     path: join(sourcePath, "client.realm"),
     readOnly: true,
-    schemaVersion: 52,
     disableFormatUpgrade: true,
   });
   try {
-    const target = new Realm({
-      path: join(environmentPath, "client.realm"),
-      schema: Schema,
-      schemaVersion: 52,
-    });
+    const target = new Realm({ path: join(environmentPath, "client.realm") });
     try {
       const query = options.query?.trim().toLocaleLowerCase();
       const selected: BeatmapSet[] = [];
@@ -158,58 +97,30 @@ export async function addTestTracks(
         selected.push(set);
         if (selected.length === limit) break;
       }
-      if (!selected.length) return 0;
 
-      const assets = new Set<string>();
-      for (const set of selected) {
-        for (const usage of set.Files) {
-          const hash = usage.File?.Hash?.toLowerCase();
-          if (hash && isAssetHash(hash)) assets.add(hash);
-        }
-      }
-      for (const hash of assets) {
-        const destination = hashedFilePath(environmentPath, hash);
-        try {
-          await stat(destination);
-          continue;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        }
-        await mkdir(join(environmentPath, "files", hash[0], hash.slice(0, 2)), {
-          recursive: true,
-        });
-        await copyFile(hashedFilePath(sourcePath, hash), destination);
+      for (const { File } of selected.flatMap((set) => [...set.Files])) {
+        if (!File?.Hash || !isAssetHash(File.Hash)) continue;
+        const destination = hashedFilePath(environmentPath, File.Hash);
+        if (existsSync(destination)) continue;
+        await mkdir(dirname(destination), { recursive: true });
+        // An interrupted copy must not leave a truncated file under the final
+        // name, where the next import would take it for a finished one.
+        const partial = `${destination}.partial`;
+        await copyFile(hashedFilePath(sourcePath, File.Hash), partial);
+        await rename(partial, destination);
       }
 
+      // Realm copies the linked objects of another database, limited to the
+      // columns that the environment has.
       target.write(() => {
-        for (const set of selected) {
-          const files = [...set.Files].flatMap((usage) => {
-            const hash = usage.File?.Hash?.toLowerCase();
-            if (!usage.Filename || !hash || !isAssetHash(hash)) return [];
-            return [
-              {
-                Filename: usage.Filename,
-                File:
-                  target.objectForPrimaryKey("File", hash) ??
-                  target.create("File", { Hash: hash }),
-              },
-            ];
+        for (const set of selected)
+          createBeatmapSet(target, {
+            ...set,
+            Beatmaps: set.Beatmaps.map((map) => ({
+              ...map,
+              BeatmapSet: undefined,
+            })),
           });
-          const imported = target.create("BeatmapSet", {
-            ID: set.ID,
-            OnlineID: set.OnlineID,
-            DateAdded: set.DateAdded,
-            DateSubmitted: set.DateSubmitted,
-            DateRanked: set.DateRanked,
-            Status: set.Status,
-            DeletePending: false,
-            Hash: set.Hash,
-            Protected: set.Protected,
-            Files: files,
-            Beatmaps: [...set.Beatmaps].map(copyBeatmap),
-          }) as unknown as { Beatmaps: { BeatmapSet: unknown }[] };
-          for (const map of imported.Beatmaps) map.BeatmapSet = imported;
-        }
       });
       return selected.length;
     } finally {
@@ -236,42 +147,40 @@ export function parseArgs(args: string[]): {
   source: string;
   options: Options;
 } {
-  let source = defaultLazerInstallPath();
-  const options: Options = {};
-  for (let index = 0; index < args.length; index++) {
-    const flag = args[index];
-    if (!["--source", "--query", "--limit", "--ids", "--hashes"].includes(flag))
-      throw new Error(`Unknown argument: ${flag}`);
-    const value = args[++index];
-    if (!value || value.startsWith("--"))
-      throw new Error(`Missing value for ${flag}.`);
-    if (flag === "--source") source = value;
-    if (flag === "--query") options.query = value;
-    if (flag === "--limit") options.limit = Number(value);
-    if (flag === "--ids") {
-      const ids = parseList(value, flag).map((id) => {
-        if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))
-          throw new Error(`Invalid online ID: ${id}`);
-        return Number(id);
-      });
-      options.onlineIds = [...(options.onlineIds ?? []), ...ids];
-    }
-    if (flag === "--hashes") {
-      const hashes = parseList(value, flag).map((hash) => {
-        if (!/^(?:[a-f\d]{32}|[a-f\d]{64})$/i.test(hash))
-          throw new Error(`Invalid beatmap hash: ${hash}`);
-        return hash.toLowerCase();
-      });
-      options.hashes = [...(options.hashes ?? []), ...hashes];
-    }
-  }
-  return { source, options };
+  const { values } = parseFlags({
+    args,
+    options: {
+      source: { type: "string" },
+      query: { type: "string" },
+      limit: { type: "string" },
+      ids: { type: "string", multiple: true },
+      hashes: { type: "string", multiple: true },
+    },
+  });
+  return {
+    source: values.source ?? defaultLazerInstallPath(),
+    options: {
+      query: values.query,
+      limit: values.limit === undefined ? undefined : Number(values.limit),
+      onlineIds: values.ids
+        ?.flatMap((value) => parseList(value, "--ids"))
+        .map((id) => {
+          if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))
+            throw new Error(`Invalid online ID: ${id}`);
+          return Number(id);
+        }),
+      hashes: values.hashes
+        ?.flatMap((value) => parseList(value, "--hashes"))
+        .map((hash) => {
+          if (!/^(?:[a-f\d]{32}|[a-f\d]{64})$/i.test(hash))
+            throw new Error(`Invalid beatmap hash: ${hash}`);
+          return hash.toLowerCase();
+        }),
+    },
+  };
 }
 
-if (
-  process.argv[1] &&
-  fileURLToPath(import.meta.url) === resolve(process.argv[1])
-) {
+if (import.meta.main) {
   try {
     const { source, options } = parseArgs(process.argv.slice(2));
     const count = await addTestTracks(source, undefined, options);
