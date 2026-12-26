@@ -704,6 +704,7 @@ impl Music {
             if fatal && state.paused {
                 self.started = false;
                 self.playing = false;
+                self.sync_services();
             }
         }
         if !self.prefs.videos || !update.visible {
