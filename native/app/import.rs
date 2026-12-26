@@ -34,7 +34,7 @@ impl Import {
             let read = || -> Result<Index> {
                 let root = library::resolve(&path)?;
                 let build = |songs: Vec<Arc<Song>>, names: Vec<String>, partial: bool| {
-                    let tags = query::facets(&songs, false);
+                    let tags = query::tag_facets(&songs);
                     let collections = query::collection_facets(&songs, names);
                     let bytes = std::fs::metadata(library::cache_file(&cache))
                         .map(|m| m.len())

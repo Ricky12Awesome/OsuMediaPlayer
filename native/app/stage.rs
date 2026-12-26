@@ -276,11 +276,11 @@ impl Music {
         let size = (stage.width.min(stage.height * 1.8) * 0.048).clamp(22., 64.);
         let artist = (size * 0.42).clamp(14., 22.);
         let edge = caption_edge(stage.width);
-        let fade = edge + size * 2.;
+        let fade = edge + size * 3.5;
         let shade = |angle: f32| {
             linear_gradient(
                 angle,
-                linear_color_stop(black().opacity(0.62), 0.3),
+                linear_color_stop(black().opacity(0.6), 0.2),
                 linear_color_stop(transparent_black(), 1.),
             )
         };

@@ -1,26 +1,44 @@
 //! Keyboard shortcuts and pointer drags.
 use super::*;
 
+/// A heading, then what each shortcut does with its keys.
+pub(super) type ShortcutGroup = (&'static str, &'static [(&'static str, &'static str)]);
+
 /// Every shortcut, as the help dialog lists them. Alternatives are separated by a slash.
-pub(super) const SHORTCUTS: &[(&str, &str)] = &[
-    ("Play or pause", "Space"),
-    ("Previous song", "A"),
-    ("Next song", "D"),
-    ("Seek 5 seconds", "← / →"),
-    ("Mute", "M"),
-    ("Random song", "F2"),
-    ("Previous random song", "Shift F2"),
-    ("Browse songs", "↑ / ↓"),
-    ("Play selected song", "Enter"),
-    ("Search songs", "Ctrl F"),
-    ("Show or hide song list", "Ctrl S"),
-    ("Show or hide song title", "Tab"),
-    ("Hide controls when idle", "Ctrl E"),
-    ("Fullscreen", "F11"),
-    ("Zoom in", "Ctrl ="),
-    ("Zoom out", "Ctrl -"),
-    ("Reset zoom", "Ctrl 0"),
-    ("Keyboard shortcuts", "?"),
+pub(super) const SHORTCUTS: &[ShortcutGroup] = &[
+    (
+        "Playback",
+        &[
+            ("Play or pause", "Space"),
+            ("Previous song", "A"),
+            ("Next song", "D"),
+            ("Seek 5 seconds", "← / →"),
+            ("Mute", "M"),
+            ("Random song", "F2"),
+            ("Previous random song", "Shift F2"),
+        ],
+    ),
+    (
+        "Song list",
+        &[
+            ("Browse songs", "↑ / ↓"),
+            ("Play selected song", "Enter"),
+            ("Search songs", "Ctrl F"),
+            ("Show or hide song list", "Ctrl S"),
+        ],
+    ),
+    (
+        "Window",
+        &[
+            ("Show or hide song title", "Tab"),
+            ("Hide controls when idle", "Ctrl E"),
+            ("Fullscreen", "F11"),
+            ("Zoom in", "Ctrl ="),
+            ("Zoom out", "Ctrl -"),
+            ("Reset zoom", "Ctrl 0"),
+            ("Keyboard shortcuts", "?"),
+        ],
+    ),
 ];
 
 const ZOOM_LEVELS: [u16; 17] = [
@@ -134,17 +152,14 @@ impl Music {
     }
 
     fn zoom(&mut self, key: &str) {
-        let default = ZOOM_LEVELS.iter().position(|n| *n == 100).unwrap();
-        let at = ZOOM_LEVELS
-            .iter()
-            .position(|n| *n == (self.zoom * 100.).round() as u16)
-            .unwrap_or(default);
+        // Step from what is on screen, which a small window may have limited.
+        let mut levels = ZOOM_LEVELS.iter().map(|n| f32::from(*n) / 100.);
         let next = match key {
-            "0" => default,
-            "-" => at.saturating_sub(1),
-            _ => (at + 1).min(ZOOM_LEVELS.len() - 1),
+            "0" => Some(1.),
+            "-" => levels.rfind(|n| *n < self.zoom - 0.001),
+            _ => levels.find(|n| *n > self.zoom + 0.001),
         };
-        self.zoom = ZOOM_LEVELS[next] as f32 / 100.;
+        self.zoom_level = next.unwrap_or(self.zoom_level);
         self.zoom_until = Some(Instant::now() + Duration::from_millis(1000));
     }
 

@@ -1,3 +1,4 @@
+//! The context menu of a song.
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -6,332 +7,326 @@ pub(in crate::app) enum Submenu {
     Open,
 }
 
-const MAIN_WIDTH: f32 = 190.;
-const MAIN_HEIGHT: f32 = 14. + 3. * ROW + SEPARATOR;
-const SUB_WIDTH: f32 = 225.;
-const SEPARATOR: f32 = 11.;
+const WIDTH: f32 = 180.;
+const SUB_WIDTH: f32 = 200.;
+/// The rows that open a submenu, in the order of its variants.
+const PARENTS: [(&str, Submenu); 2] = [("Copy", Submenu::Copy), ("Open", Submenu::Open)];
 
-fn separator(cx: &Cx) -> Div {
-    let t = theme(cx);
-    div()
-        .flex_shrink_0()
-        .my(r(5.))
-        .mx(r(4.))
-        .h(r(1.))
-        .bg(t.border)
+/// What a submenu row does with the song.
+#[derive(Clone)]
+enum Target {
+    Text(String),
+    File { path: PathBuf, name: String },
+    Open(PathBuf),
+    Url(String),
+}
+/// A label, and its target if the song has it.
+type Entry = (&'static str, Option<Target>);
+
+fn height(rows: usize, groups: usize) -> f32 {
+    FRAME + ROW * rows as f32 + SEPARATOR * (groups - 1) as f32
 }
 
-// The parent always stays at the pointer. Flyouts overlap its border by one
-// pixel so there's no dead strip between the parent row and the submenu.
-fn submenu_bounds(parent: Point<f32>, viewport: Size<f32>, menu: Submenu) -> Bounds<f32> {
-    let space_left = parent.x - 8. + 1.;
-    let space_right = viewport.width - 8. - (parent.x + MAIN_WIDTH - 1.);
-    let opens_left =
-        parent.x > viewport.width - 460. && (space_left >= SUB_WIDTH || space_left > space_right);
-    // On compact windows use the available side space before overlapping the
-    // parent. Keep enough width for the longest action and its icon.
-    let space = if opens_left { space_left } else { space_right };
-    let width = space.clamp(166., SUB_WIDTH).min(viewport.width - 16.);
-    let x = if opens_left {
-        parent.x - width + 1.
+/// Where a submenu fits beside its parent, in line with the row at `row`.
+fn flyout(parent: Point<f32>, row: usize, height: f32, window: Size<f32>) -> Option<Point<f32>> {
+    // The borders overlap, so the pointer crosses no gap on its way there.
+    let right = parent.x + WIDTH - 1.;
+    let left = parent.x - SUB_WIDTH + 1.;
+    let x = if right + SUB_WIDTH + MARGIN <= window.width {
+        right
+    } else if left >= MARGIN {
+        left
     } else {
-        parent.x + MAIN_WIDTH - 1.
+        return None;
     };
-    let (row, height) = match menu {
-        Submenu::Copy => (1., 14. + 12. * ROW + 2. * SEPARATOR),
-        Submenu::Open => (2., 14. + 4. * ROW),
-    };
-    let height = height.min(viewport.height - 16.);
-    let top = parent.y + 1. + row * ROW + SEPARATOR;
-    let above = top + ROW + 12. - height;
-    let y = if parent.y > viewport.height - 430.
-        && (above >= 8. || top + height > viewport.height - 8.)
-    {
-        above
-    } else {
-        top
-    };
-    Bounds::new(
-        point(
-            fit(x, width, viewport.width, 8.),
-            fit(y, height, viewport.height, 8.),
-        ),
-        size(width, height),
-    )
-}
-
-fn item(
-    label: &'static str,
-    icon: &'static str,
-    enabled: bool,
-    theme: Theme,
-    cx: &Cx,
-    action: impl Fn(&mut Music, &mut Window, &mut Cx) + 'static,
-) -> Control {
-    let d = if enabled {
-        button(label, cx, action)
-    } else {
-        row()
-            .id(label)
-            .role(Role::Button)
-            .aria_disabled(true)
-            .cursor_default()
-            .tooltip(hint("Unavailable"))
-            .rounded(r(6.))
-            .opacity(0.38)
-    };
-    let d = d
-        .w_full()
-        .flex_shrink_0()
-        .h(r(ROW))
-        .justify_start()
-        .px(r(9.))
-        .gap(r(8.))
-        .font_weight(FontWeight::SEMIBOLD);
-    animate(d, false, move |d, f| {
-        let hot = if enabled { f.hover } else { 0. };
-        let parent = matches!(label, "Copy" | "Open");
-        let text = if enabled {
-            mix(theme.dim, theme.pale, hot)
-        } else {
-            theme.faint
-        };
-        d.text_color(text)
-            .when(enabled, |d| {
-                d.bg(theme.accent.opacity((0.10 * hot).max(0.17 * f.press)))
-            })
-            .child(
-                row()
-                    .w(r(16.))
-                    .flex_shrink_0()
-                    .text_color(mix(theme.dim, theme.accent, hot))
-                    .child(glyph(
-                        icon,
-                        if parent || label == "Add to queue" {
-                            15.
-                        } else {
-                            14.
-                        },
-                    )),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(label))
-            .when(parent, |d| {
-                d.child(
-                    row()
-                        .text_color(theme.faint)
-                        .child(glyph("ChevronRight", 14.)),
-                )
-            })
-    })
+    let y = parent.y + ROW + SEPARATOR + ROW * row as f32;
+    Some(point(x, fit(y, height, window.height)))
 }
 
 impl Music {
-    pub(super) fn song_menu(&self, index: usize, cx: &Cx) -> Div {
-        let t = self.theme();
-        let viewport = size(self.width(), self.height());
-        let anchor = self.anchor.get().origin;
-        let origin = point(
-            fit(
-                f32::from(anchor.x) / self.zoom,
-                MAIN_WIDTH,
-                viewport.width,
-                8.,
-            ),
-            fit(
-                f32::from(anchor.y) / self.zoom,
-                MAIN_HEIGHT,
-                viewport.height,
-                8.,
-            ),
-        );
-        let mut menu = popover("song-actions", t)
-            .absolute()
-            .left(r(origin.x))
-            .top(r(origin.y))
-            .w(r(MAIN_WIDTH))
-            .p(r(6.))
-            .child(
-                item("Add to queue", "ListPlus", true, t, cx, move |s, _, _| {
-                    s.queue.pending.push_back(index);
-                    s.popup = None;
-                })
-                .on_mouse_move(cx.listener(|s, _, _, cx| {
-                    if s.submenu.take().is_some() {
-                        cx.notify();
-                    }
-                })),
-            )
-            .child(separator(cx));
-        for (label, icon, submenu) in [
-            ("Copy", "Copy", Submenu::Copy),
-            ("Open", "ExternalLink", Submenu::Open),
-        ] {
-            menu = menu.child(
-                item(label, icon, true, t, cx, move |s, _, _| {
-                    s.submenu = Some(submenu);
-                })
-                .highlighted(self.submenu == Some(submenu))
-                .on_mouse_move(cx.listener(move |s, _, _, cx| {
-                    if s.submenu != Some(submenu) {
-                        s.submenu = Some(submenu);
-                        cx.notify();
-                    }
-                })),
-            );
-        }
-        let layer = div().absolute().inset_0().child(menu);
-        let Some(submenu) = self.submenu else {
-            return layer;
-        };
-        let bounds = submenu_bounds(origin, viewport, submenu);
-        let flyout = popover(
-            if submenu == Submenu::Copy {
-                "song-copy"
-            } else {
-                "song-open"
-            },
-            t,
-        )
-        .absolute()
-        .left(r(bounds.left()))
-        .top(r(bounds.top()))
-        .w(r(bounds.size.width))
-        .max_h(r(bounds.size.height))
-        .overflow_y_scroll()
-        .p(r(6.))
-        .child(self.song_submenu(index, submenu, cx));
-        layer.child(flyout)
-    }
-
-    fn song_submenu(&self, index: usize, submenu: Submenu, cx: &Cx) -> Div {
-        let t = self.theme();
+    fn submenu_groups(&self, index: usize, submenu: Submenu) -> Vec<Vec<Entry>> {
         let song = &self.songs[index];
-        let copy = submenu == Submenu::Copy;
-        let text = |label, icon, value: Option<String>| {
-            let value = value.filter(|s| !s.is_empty());
-            item(label, icon, value.is_some(), t, cx, move |s, _, cx| {
-                if let Some(value) = &value {
-                    cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-                    s.popup = None;
-                }
-            })
+        let text = |value: Option<&String>| {
+            value
+                .filter(|value| !value.is_empty())
+                .map(|value| Target::Text(value.clone()))
         };
-        let mut sub = col().flex_shrink_0();
-        if copy {
-            sub = sub
-                .child(text("Title", "Text", Some(song.title.clone())))
-                .child(text("Title Unicode", "Text", song.title_unicode.clone()))
-                .child(text("Artist", "Text", Some(song.artist.clone())))
-                .child(text("Artist Unicode", "Text", song.artist_unicode.clone()))
-                .child(separator(cx));
-        } else {
-            let id = song.online_id;
-            sub = sub.child(item(
-                "Listing",
-                "ExternalLink",
-                id.is_some(),
-                t,
-                cx,
-                move |s, _, cx| {
-                    if let Some(id) = id {
-                        cx.open_url(&format!("https://osu.ppy.sh/beatmapsets/{id}"));
-                        s.popup = None;
-                    }
-                },
-            ));
-        }
-        for (label, icon, path_label, hash, name) in [
+        let files = [
             (
-                "Audio",
-                "FileAudio",
-                "Audio path",
-                Some(song.audio_hash.as_str()),
+                ["Audio", "Audio path"],
+                Some(&song.audio_hash),
                 &song.audio_name,
             ),
             (
-                "Background",
-                "FileImage",
-                "Background path",
-                song.background_hash.as_deref(),
+                ["Background", "Background path"],
+                song.background_hash.as_ref(),
                 &song.background_name,
             ),
             (
-                "Video",
-                "FileVideo",
-                "Video path",
-                song.video_hash.as_deref(),
+                ["Video", "Video path"],
+                song.video_hash.as_ref(),
                 &song.video_name,
             ),
-        ] {
+        ]
+        .map(|(labels, hash, name)| {
             let path = hash.and_then(|hash| media_path(&self.root, hash));
-            let file = path.clone();
-            let name = name.clone();
-            sub = sub.child(item(label, icon, file.is_some(), t, cx, move |s, _, cx| {
-                if let Some(path) = file.clone() {
-                    s.popup = None;
-                    let name = name.clone();
-                    let job = cx.background_executor().spawn(async move {
-                        if copy {
-                            crate::debug::copy_media(&path, &name)
-                        } else {
-                            open::that_detached(path).map_err(Into::into)
-                        }
-                    });
-                    cx.spawn(async move |this, cx| {
-                        if let Err(error) = job.await {
-                            let _ = this.update(cx, |s, cx| {
-                                s.error = Some(error.to_string());
-                                cx.notify();
-                            });
-                        }
+            (labels, path, name.clone())
+        });
+        match submenu {
+            Submenu::Copy => vec![
+                vec![
+                    ("Title", text(Some(&song.title))),
+                    ("Unicode title", text(song.title_unicode.as_ref())),
+                    ("Artist", text(Some(&song.artist))),
+                    ("Unicode artist", text(song.artist_unicode.as_ref())),
+                ],
+                files
+                    .into_iter()
+                    .flat_map(|([file, location], path, name)| {
+                        let shown = path.as_ref().map(|path| path.display().to_string());
+                        [
+                            (file, path.map(|path| Target::File { path, name })),
+                            (location, shown.map(Target::Text)),
+                        ]
                     })
-                    .detach();
-                }
-            }));
-            if copy {
-                sub = sub.child(text(
-                    path_label,
-                    "Link2",
-                    path.map(|p| p.to_string_lossy().into_owned()),
-                ));
+                    .collect(),
+                vec![
+                    (
+                        "Online ID",
+                        song.online_id.map(|id| Target::Text(id.to_string())),
+                    ),
+                    ("MD5 hash", text(song.md5_hash.as_ref())),
+                ],
+            ],
+            Submenu::Open => {
+                let page = song
+                    .online_id
+                    .map(|id| Target::Url(format!("https://osu.ppy.sh/beatmapsets/{id}")));
+                let files = files.map(|([label, _], path, _)| (label, path.map(Target::Open)));
+                vec![vec![("Beatmap page", page)], files.into()]
             }
         }
-        if copy {
-            sub = sub
-                .child(separator(cx))
-                .child(text(
-                    "Online ID",
-                    "Hash",
-                    song.online_id.map(|id| id.to_string()),
-                ))
-                .child(text("MD5 hash", "Hash", song.md5_hash.clone()));
+    }
+
+    /// The targets the cursor can reach. Rows the song has no value for are skipped.
+    fn submenu_targets(&self, index: usize, submenu: Submenu) -> impl Iterator<Item = Target> {
+        self.submenu_groups(index, submenu)
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, target)| target)
+    }
+
+    pub(super) fn song_rows(&self, index: usize) -> usize {
+        match self.submenu {
+            Some(submenu) => self.submenu_targets(index, submenu).count(),
+            None => 1 + PARENTS.len(),
         }
-        sub
+    }
+
+    pub(super) fn pick_song_row(&mut self, index: usize, cx: &mut Cx) {
+        if let Some(submenu) = self.submenu {
+            let target = self.submenu_targets(index, submenu).nth(self.cursor);
+            if let Some(target) = target {
+                self.run_target(target, cx);
+            }
+        } else if self.cursor == 0 {
+            self.enqueue(index);
+        } else {
+            self.step_submenu(true);
+        }
+    }
+
+    /// Moves the keyboard into the submenu under the cursor, or back out of it.
+    pub(super) fn step_submenu(&mut self, into: bool) {
+        match (self.submenu, into) {
+            (None, true) => {
+                if let Some((_, submenu)) = self.cursor.checked_sub(1).and_then(|i| PARENTS.get(i))
+                {
+                    self.submenu = Some(*submenu);
+                    self.cursor = 0;
+                }
+            }
+            (Some(open), false) => {
+                self.submenu = None;
+                self.cursor = 1 + open as usize;
+            }
+            // The pointer opened it, so the keyboard has yet to enter.
+            (Some(_), true) if self.cursor == NOWHERE => self.cursor = 0,
+            _ => {}
+        }
+    }
+
+    fn enqueue(&mut self, index: usize) {
+        self.queue.pending.push_back(index);
+        self.popup = None;
+    }
+
+    fn run_target(&mut self, target: Target, cx: &mut Cx) {
+        self.popup = None;
+        let job = match target {
+            Target::Text(text) => {
+                return cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            Target::Url(url) => return cx.open_url(&url),
+            Target::File { path, name } => cx
+                .background_executor()
+                .spawn(async move { crate::debug::copy_media(&path, &name) }),
+            Target::Open(path) => cx
+                .background_executor()
+                .spawn(async move { open::that_detached(path).map_err(Into::into) }),
+        };
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = job.await {
+                let _ = this.update(cx, |s, cx| {
+                    // The alternate form includes the cause.
+                    s.error = Some(format!("{error:#}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The menu, and the open submenu beside it. Where a window is too narrow for
+    /// both, the submenu takes the menu's place and starts with a way back.
+    pub(super) fn song_menu(&self, index: usize, cx: &Cx) -> Vec<Stateful<Div>> {
+        let window = size(self.width(), self.height());
+        let pointer = self.anchor.get().origin.map(|n| f32::from(n) / self.zoom);
+        let at = |width, height| {
+            point(
+                fit(pointer.x, width, window.width),
+                fit(pointer.y, height, window.height),
+            )
+        };
+        let panel = |id, origin: Point<f32>, width: f32| {
+            surface(id, cx)
+                .absolute()
+                .left(r(origin.x))
+                .top(r(origin.y))
+                .w(r(width))
+                .max_h(r(window.height - 2. * MARGIN))
+                .overflow_y_scroll()
+        };
+        let origin = at(WIDTH, height(3, 2));
+        let open = self.submenu.map(|submenu| {
+            let groups = self.submenu_groups(index, submenu);
+            let rows = groups.iter().map(Vec::len).sum::<usize>();
+            let height = height(rows, groups.len());
+            let beside = flyout(origin, submenu as usize, height, window);
+            (submenu, rows, groups, beside)
+        });
+        if let Some((submenu, rows, groups, None)) = open {
+            let origin = at(SUB_WIDTH, height(rows + 1, groups.len() + 1));
+            let label = PARENTS[submenu as usize].0;
+            let back = option("back", label, false, cx, |s, _, _| s.step_submenu(false))
+                .aria_label("Back")
+                // Moves the arrow in front of the label.
+                .flex_row_reverse()
+                .child(chevron(14., 0.5));
+            let menu = panel("song-submenu", origin, SUB_WIDTH)
+                .child(back)
+                .child(separator(cx));
+            return vec![self.submenu_rows(menu, groups, cx)];
+        }
+        let menu = self.parent_rows(panel("song-actions", origin, WIDTH), index, origin, cx);
+        let submenu = open.and_then(|(_, _, groups, beside)| {
+            Some(self.submenu_rows(panel("song-submenu", beside?, SUB_WIDTH), groups, cx))
+        });
+        [menu].into_iter().chain(submenu).collect()
+    }
+
+    fn parent_rows(
+        &self,
+        menu: Stateful<Div>,
+        index: usize,
+        origin: Point<f32>,
+        cx: &Cx,
+    ) -> Stateful<Div> {
+        let t = theme(cx);
+        // Pointing at a row only opens its submenu if that covers nothing.
+        let hover = flyout(origin, 0, 0., size(self.width(), self.height())).is_some();
+        let point_at = |d: Control, position: usize, submenu: Option<Submenu>| {
+            let lit = match self.submenu {
+                None => self.cursor == position,
+                open => open == submenu,
+            };
+            d.highlighted(lit)
+                .on_mouse_move(cx.listener(move |s, _, _, cx| {
+                    let open = submenu.filter(|_| hover);
+                    let cursor = if open.is_some() { NOWHERE } else { position };
+                    if s.submenu != open || (open.is_none() && s.cursor != cursor) {
+                        s.submenu = open;
+                        s.cursor = cursor;
+                        cx.notify();
+                    }
+                }))
+        };
+        menu.child(point_at(
+            option("Add to queue", "Add to queue", false, cx, move |s, _, _| {
+                s.enqueue(index)
+            }),
+            0,
+            None,
+        ))
+        .child(separator(cx))
+        .children(PARENTS.iter().enumerate().map(|(i, &(label, submenu))| {
+            let d = option(label, label, false, cx, move |s, _, _| {
+                s.submenu = Some(submenu);
+                s.cursor = NOWHERE;
+            })
+            .child(row().text_color(t.faint).child(glyph("ChevronRight", 14.)));
+            point_at(d, i + 1, Some(submenu))
+        }))
+    }
+
+    fn submenu_rows(
+        &self,
+        mut menu: Stateful<Div>,
+        groups: Vec<Vec<Entry>>,
+        cx: &Cx,
+    ) -> Stateful<Div> {
+        let mut position = 0;
+        for (i, group) in groups.into_iter().enumerate() {
+            if i > 0 {
+                menu = menu.child(separator(cx));
+            }
+            for (label, target) in group {
+                let missing = target.is_none();
+                let d = option(label, label, false, cx, move |s, _, cx| {
+                    if let Some(target) = target.clone() {
+                        s.run_target(target, cx);
+                    }
+                });
+                menu = menu.child(if missing {
+                    d.disabled(true).tooltip(hint("This song has none"))
+                } else {
+                    position += 1;
+                    self.option_cursor(d, position - 1, cx)
+                });
+            }
+        }
+        menu
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MAIN_WIDTH, Submenu, submenu_bounds};
-    use gpui::{Bounds, point, size};
+    use super::{MARGIN, SUB_WIDTH, WIDTH, flyout};
+    use core::prelude::v1::test;
+    use gpui::{point, size};
 
     #[test]
-    fn flyouts_align_with_their_row_and_fit_near_window_edges() {
-        let viewport = size(1440., 920.);
-        let copy = submenu_bounds(point(1201., 289.), viewport, Submenu::Copy);
-        assert_eq!(copy, Bounds::new(point(977., 333.), size(225., 420.)));
-        let open = submenu_bounds(point(1201., 289.), viewport, Submenu::Open);
-        assert_eq!(open, Bounds::new(point(977., 365.), size(225., 142.)));
-        let above = submenu_bounds(point(10., 784.), viewport, Submenu::Copy);
-        assert_eq!(above.left(), 199.);
-        assert_eq!(above.bottom(), 872.);
-        for width in [360., 390., 520.] {
-            for x in [8., (width - MAIN_WIDTH) / 2., width - MAIN_WIDTH - 8.] {
-                let compact = submenu_bounds(point(x, 240.), size(width, 380.), Submenu::Copy);
-                assert!(compact.left() >= 8. && compact.right() <= width - 8.);
-                assert!(compact.top() >= 8. && compact.bottom() <= 372.);
-                assert!(compact.left() >= x + 100. || compact.right() <= x + 90.);
-            }
+    fn submenus_open_beside_their_row_or_not_at_all() {
+        let window = size(1440., 920.);
+        let right = flyout(point(300., 200.), 0, 420., window).unwrap();
+        assert_eq!(right, point(300. + WIDTH - 1., 243.));
+        let left = flyout(point(1201., 200.), 1, 142., window).unwrap();
+        assert_eq!(left, point(1201. - SUB_WIDTH + 1., 275.));
+        // One that would leave the window slides up along its parent.
+        let low = flyout(point(300., 784.), 0, 420., window).unwrap();
+        assert_eq!(low.y + 420., 920. - MARGIN);
+        for x in [12., 90., 198.] {
+            assert_eq!(flyout(point(x, 240.), 0, 420., size(390., 844.)), None);
         }
     }
 }

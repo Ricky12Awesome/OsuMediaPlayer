@@ -23,6 +23,8 @@ actions!(
         SelectLeft,
         SelectRight,
         SelectAll,
+        SelectHome,
+        SelectEnd,
         Home,
         End,
         Paste,
@@ -93,6 +95,14 @@ impl TextInput {
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
         self.move_to(0, window, cx);
         self.select_to(self.content.len(), window, cx)
+    }
+
+    fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(0, window, cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.content.len(), window, cx);
     }
 
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
@@ -169,7 +179,7 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text.replace("\n", " "), window, cx);
+            self.replace_text_in_range(None, &single_line(&text), window, cx);
         }
     }
 
@@ -180,11 +190,10 @@ impl TextInput {
             ));
         }
     }
+
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+            self.copy(&Copy, window, cx);
             self.replace_text_in_range(None, "", window, cx)
         }
     }
@@ -204,22 +213,16 @@ impl TextInput {
         }
     }
 
-    fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
-        if self.content.is_empty() {
-            return 0;
-        }
+    /// The painted line, unless the text has changed since.
+    fn line(&self) -> Option<(&ShapedLine, Bounds<Pixels>)> {
+        let line = self.last_layout.as_ref()?;
+        (line.text == self.content).then_some((line, self.last_bounds?))
+    }
 
-        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
-        else {
-            return 0;
-        };
-        if position.y < bounds.top() {
-            return 0;
-        }
-        if position.y > bounds.bottom() {
-            return self.content.len();
-        }
-        line.closest_index_for_x(position.x - bounds.left())
+    fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
+        self.line().map_or(0, |(line, bounds)| {
+            line.closest_index_for_x(position.x - bounds.left())
+        })
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -287,6 +290,20 @@ impl TextInput {
             .grapheme_indices(true)
             .find_map(|(idx, _)| (idx > offset).then_some(idx))
             .unwrap_or(self.content.len())
+    }
+
+    /// Replaces a range, or else the text being composed, or else the selection.
+    /// Returns where the new text is.
+    fn splice(&mut self, range_utf16: Option<Range<usize>>, new_text: &str) -> Range<usize> {
+        let range = range_utf16
+            .map(|range| self.range_from_utf16(&range))
+            .or_else(|| self.marked_range.take())
+            .unwrap_or_else(|| self.selected_range.clone());
+        let (before, after) = (&self.content[..range.start], &self.content[range.end..]);
+        self.content = [before, new_text, after].concat().into();
+        self.marked_range = None;
+        self.selection_reversed = false;
+        range.start..range.start + new_text.len()
     }
 
     pub fn reset(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -370,18 +387,8 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
-        self.selected_range = range.start + new_text.len()..range.start + new_text.len();
-        self.selection_reversed = false;
-        self.marked_range.take();
+        let inserted = self.splice(range_utf16, new_text);
+        self.selected_range = inserted.end..inserted.end;
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -394,31 +401,16 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
-        if !new_text.is_empty() {
-            self.marked_range = Some(range.start..range.start + new_text.len());
-        } else {
-            self.marked_range = None;
-        }
-        let insertion_start_utf16 = self.offset_to_utf16(range.start);
-        let inserted_length_utf16 = new_text.encode_utf16().count();
-        self.selected_range = new_selected_range_utf16
-            .map(|selected| {
-                self.range_from_utf16(
-                    &(insertion_start_utf16 + selected.start.min(inserted_length_utf16)
-                        ..insertion_start_utf16 + selected.end.min(inserted_length_utf16)),
-                )
-            })
-            .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
-        self.selection_reversed = false;
+        let inserted = self.splice(range_utf16, new_text);
+        // The input method counts from the start of the text it composes.
+        self.selected_range =
+            new_selected_range_utf16.map_or(inserted.end..inserted.end, |range| {
+                let start = self.offset_to_utf16(inserted.start);
+                let end = self.offset_to_utf16(inserted.end);
+                let place = |offset: usize| self.offset_from_utf16((start + offset).min(end));
+                place(range.start)..place(range.end)
+            });
+        self.marked_range = (!new_text.is_empty()).then_some(inserted);
 
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -427,24 +419,17 @@ impl EntityInputHandler for TextInput {
     fn bounds_for_range(
         &mut self,
         range_utf16: Range<usize>,
-        bounds: Bounds<Pixels>,
+        _bounds: Bounds<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let last_layout = self.last_layout.as_ref()?;
-        if last_layout.text != self.content {
-            return None;
-        }
+        // Long text is scrolled, so measure from the painted line, not the element.
+        let (line, bounds) = self.line()?;
         let range = self.range_from_utf16(&range_utf16);
+        let left = |index| bounds.left() + line.x_for_index(index);
         Some(Bounds::from_corners(
-            point(
-                bounds.left() + last_layout.x_for_index(range.start),
-                bounds.top(),
-            ),
-            point(
-                bounds.left() + last_layout.x_for_index(range.end),
-                bounds.bottom(),
-            ),
+            point(left(range.start), bounds.top()),
+            point(left(range.end), bounds.bottom()),
         ))
     }
 
@@ -462,19 +447,20 @@ impl EntityInputHandler for TextInput {
 
     fn character_index_for_point(
         &mut self,
-        point: gpui::Point<Pixels>,
+        point: Point<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let line_point = self.last_bounds?.localize(&point)?;
-        let last_layout = self.last_layout.as_ref()?;
-
-        if last_layout.text != self.content {
-            return None;
-        }
-        let utf8_index = last_layout.closest_index_for_x(line_point.x);
+        let (line, bounds) = self.line()?;
+        let utf8_index = line.closest_index_for_x(point.x - bounds.left());
         Some(self.offset_to_utf16(utf8_index))
     }
+}
+
+/// Pasted text on one line, without the line breaks around it.
+fn single_line(text: &str) -> String {
+    let text = text.trim_matches(['\r', '\n']);
+    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
 
 fn theme(cx: &App) -> Theme {
@@ -487,9 +473,8 @@ struct TextElement {
 
 struct PrepaintState {
     bounds: Bounds<Pixels>,
-    line: Option<ShapedLine>,
-    cursor: Option<PaintQuad>,
-    selection: Option<PaintQuad>,
+    line: ShapedLine,
+    selection: PaintQuad,
 }
 
 impl Element for TextElement {
@@ -588,39 +573,28 @@ impl Element for TextElement {
         } else {
             bounds.origin.x -= (cursor_pos - bounds.size.width + caret_width).max(px(0.));
         }
-        let (selection, cursor) = if selected_range.is_empty() {
-            (
-                None,
-                Some(fill(
-                    Bounds::new(
-                        point(bounds.left() + cursor_pos, bounds.top()),
-                        size(caret_width, bounds.size.height),
-                    ),
-                    theme.accent,
-                )),
+        // The caret, or the selection in its place.
+        let left = |index| bounds.left() + line.x_for_index(index);
+        let selection = if selected_range.is_empty() {
+            fill(
+                Bounds::new(
+                    point(left(cursor), bounds.top()),
+                    size(caret_width, bounds.size.height),
+                ),
+                theme.accent,
             )
         } else {
-            (
-                Some(fill(
-                    Bounds::from_corners(
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.start),
-                            bounds.top(),
-                        ),
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.end),
-                            bounds.bottom(),
-                        ),
-                    ),
-                    theme.accent.opacity(0.4),
-                )),
-                None,
+            fill(
+                Bounds::from_corners(
+                    point(left(selected_range.start), bounds.top()),
+                    point(left(selected_range.end), bounds.bottom()),
+                ),
+                theme.accent.opacity(0.4),
             )
         };
         PrepaintState {
             bounds,
-            line: Some(line),
-            cursor,
+            line,
             selection,
         }
     }
@@ -641,11 +615,11 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        if let Some(selection) = prepaint.selection.take() {
-            window.paint_quad(selection)
+        if focus_handle.is_focused(window) {
+            window.paint_quad(prepaint.selection.clone());
         }
         let bounds = prepaint.bounds;
-        let line = prepaint.line.take().unwrap();
+        let line = prepaint.line.clone();
         line.paint(
             bounds.origin,
             window.line_height(),
@@ -655,12 +629,6 @@ impl Element for TextElement {
             cx,
         )
         .unwrap();
-
-        if focus_handle.is_focused(window)
-            && let Some(cursor) = prepaint.cursor.take()
-        {
-            window.paint_quad(cursor);
-        }
 
         self.input.update(cx, |input, _cx| {
             input.last_layout = Some(line);
@@ -687,6 +655,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
             .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end));
         #[cfg(target_os = "macos")]
@@ -721,6 +691,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("right", Right, Some("TextInput")),
         KeyBinding::new("shift-left", SelectLeft, Some("TextInput")),
         KeyBinding::new("shift-right", SelectRight, Some("TextInput")),
+        KeyBinding::new("shift-home", SelectHome, Some("TextInput")),
+        KeyBinding::new("shift-end", SelectEnd, Some("TextInput")),
         KeyBinding::new("ctrl-a", SelectAll, Some("TextInput")),
         KeyBinding::new("cmd-a", SelectAll, Some("TextInput")),
         KeyBinding::new("ctrl-v", Paste, Some("TextInput")),
@@ -734,4 +706,124 @@ pub fn bind(cx: &mut App) {
         #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some("TextInput")),
     ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use gpui::{HeadlessAppContext, WindowHandle};
+
+    struct Field(Entity<TextInput>);
+    impl Render for Field {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    fn open(width: f32) -> (HeadlessAppContext, WindowHandle<Field>) {
+        let mut cx = HeadlessAppContext::new(gpui_platform::current_text_system());
+        cx.update(bind);
+        let win = cx
+            .open_window(size(px(width), px(40.)), |_, cx| {
+                cx.new(|cx| Field(cx.new(|cx| TextInput::new("Search", cx))))
+            })
+            .unwrap();
+        (cx, win)
+    }
+
+    /// Runs a step on the field, then paints the result.
+    fn edit<R>(
+        cx: &mut HeadlessAppContext,
+        win: WindowHandle<Field>,
+        step: impl FnOnce(&mut TextInput, &mut Window, &mut Context<TextInput>) -> R,
+    ) -> R {
+        let result = win
+            .update(cx, |field, w, cx| {
+                field.0.update(cx, |input, cx| step(input, w, cx))
+            })
+            .unwrap();
+        cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+            .unwrap();
+        result
+    }
+
+    #[test]
+    fn editing_never_splits_a_character() {
+        let (mut cx, win) = open(400.);
+        edit(&mut cx, win, |input, w, cx| {
+            // A flag, a family and a combining accent are each one step.
+            input.replace_text_in_range(None, "a🇯🇵👨‍👩‍👧e\u{301}", w, cx);
+            input.backspace(&Backspace, w, cx);
+            assert_eq!(input.content, "a🇯🇵👨‍👩‍👧");
+            input.select_left(&SelectLeft, w, cx);
+            input.select_left(&SelectLeft, w, cx);
+            assert!(input.selection_reversed);
+            assert_eq!(&input.content[input.selected_range.clone()], "🇯🇵👨‍👩‍👧");
+            input.select_right(&SelectRight, w, cx);
+            assert_eq!(&input.content[input.selected_range.clone()], "👨‍👩‍👧");
+            input.cut(&Cut, w, cx);
+            assert_eq!(input.content, "a🇯🇵");
+            input.home(&Home, w, cx);
+            input.paste(&Paste, w, cx);
+            assert_eq!(input.content, "👨‍👩‍👧a🇯🇵");
+            input.select_home(&SelectHome, w, cx);
+            assert_eq!(&input.content[input.selected_range.clone()], "👨‍👩‍👧");
+            input.select_end(&SelectEnd, w, cx);
+            input.delete(&Delete, w, cx);
+            assert_eq!(input.content, "👨‍👩‍👧");
+        });
+    }
+
+    #[test]
+    fn pasted_lines_become_one() {
+        assert_eq!(
+            single_line("one\r\ntwo\nthree\rfour\n"),
+            "one two three four"
+        );
+    }
+
+    #[test]
+    fn composed_text_replaces_itself_until_it_is_accepted() {
+        let (mut cx, win) = open(400.);
+        edit(&mut cx, win, |input, w, cx| {
+            input.replace_text_in_range(None, "😀 ", w, cx);
+            input.replace_and_mark_text_in_range(None, "に", Some(1..1), w, cx);
+            input.replace_and_mark_text_in_range(None, "にほん", Some(0..2), w, cx);
+            assert_eq!(input.content, "😀 にほん");
+            // The emoji is two UTF-16 units and the space is one.
+            assert_eq!(input.marked_text_range(w, cx), Some(3..6));
+            assert_eq!(&input.content[input.selected_range.clone()], "にほ");
+            input.replace_text_in_range(None, "日本", w, cx);
+            assert_eq!(input.content, "😀 日本");
+            assert_eq!(input.marked_text_range(w, cx), None);
+            assert_eq!(
+                input.selected_range,
+                input.content.len()..input.content.len()
+            );
+        });
+    }
+
+    #[test]
+    fn positions_follow_scrolled_text_and_ignore_a_stale_line() {
+        let (mut cx, win) = open(80.);
+        edit(&mut cx, win, |input, w, cx| {
+            input.replace_text_in_range(None, &"wide text ".repeat(20), w, cx);
+        });
+        let end = edit(&mut cx, win, |input, w, cx| {
+            let end = input.content.len();
+            let caret = input
+                .bounds_for_range(end..end, Bounds::default(), w, cx)
+                .unwrap();
+            assert!(
+                caret.left() > px(70.) && caret.left() <= px(80.),
+                "{caret:?}"
+            );
+            // The pointer can arrive before the shorter text has been painted.
+            input.reset(w, cx);
+            input.replace_text_in_range(None, "é", w, cx);
+            input.index_for_mouse_position(caret.origin)
+        });
+        assert_eq!(end, 0);
+    }
 }

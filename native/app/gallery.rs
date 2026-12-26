@@ -32,6 +32,12 @@ fn apply(cx: &mut HeadlessAppContext, win: Win, token: &str) {
         "tags" | "sort" | "queue" => press(cx, win, SharedString::from(key.to_owned())),
         "collections" => press(cx, win, "collection"),
         "click" => press(cx, win, SharedString::from(value.replace('_', " "))),
+        // One of several numbered controls: pick=Colors:1
+        "pick" => {
+            let (name, index) = value.split_once(':').unwrap();
+            let name = SharedString::from(name.replace('_', " "));
+            press(cx, win, (name, index.parse::<usize>().unwrap()));
+        }
         "menu" => press_right(cx, win, ("song", number() as usize)),
         "hover-song" => {
             let at = placed(("song", number() as usize)).center();
@@ -84,6 +90,10 @@ fn apply(cx: &mut HeadlessAppContext, win: Win, token: &str) {
                             cx.notify();
                         });
                     }
+                    "find" => s.facets.input.update(cx, |input, cx| {
+                        input.content = value.to_owned().into();
+                        cx.notify();
+                    }),
                     "tag" => {
                         s.query.tags = value.split(',').map(str::to_owned).collect();
                         s.requery(false, cx);
@@ -128,7 +138,7 @@ fn apply(cx: &mut HeadlessAppContext, win: Win, token: &str) {
                         s.prefs.debug = true;
                         s.load_debug(cx);
                     }
-                    "zoom" => s.zoom = number(),
+                    "zoom" => s.zoom_level = number(),
                     "preview" => s.preview = Some(number()),
                     "error" => s.error = Some(value.replace('_', " ")),
                     "load-error" => {

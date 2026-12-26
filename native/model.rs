@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Song {
@@ -14,7 +17,7 @@ pub struct Song {
     pub duration: f64,
     pub bpm: f64,
     pub stars: f64,
-    pub realm_order: Option<RealmOrder>,
+    pub realm_order: RealmOrder,
     pub difficulty_count: usize,
     pub audio_hash: String,
     pub background_hash: Option<String>,
@@ -31,6 +34,19 @@ pub struct Song {
     pub audio_name: String,
     pub background_name: String,
     pub video_name: String,
+    // Normalized by the first search that needs it.
+    #[serde(skip)]
+    pub search_text: OnceLock<String>,
+}
+
+impl Song {
+    // Published songs are shared, so change them only through here. The importer adds tags
+    // and collections after a song may already have been searched.
+    pub fn edit(song: &mut Arc<Self>) -> &mut Self {
+        let song = Arc::make_mut(song);
+        song.search_text.take();
+        song
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -42,8 +58,12 @@ pub struct BeatmapSearchData {
     pub user_tags: Vec<String>,
 }
 
+pub(crate) fn valid_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub fn media_path(root: &Path, hash: &str) -> Option<PathBuf> {
-    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| {
+    valid_hash(hash).then(|| {
         root.join("files")
             .join(&hash[..1])
             .join(&hash[..2])
@@ -53,7 +73,7 @@ pub fn media_path(root: &Path, hash: &str) -> Option<PathBuf> {
 
 // Realm orders beatmaps before grouping duplicate audio. The sort keys can
 // differ from the values displayed for the group, e.g. its longest duration.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RealmOrder {
     pub collection: usize,
     pub stars: f64,
@@ -63,6 +83,6 @@ pub struct RealmOrder {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Library {
-    pub songs: Vec<std::sync::Arc<Song>>,
+    pub songs: Vec<Arc<Song>>,
     pub collection_names: Vec<String>,
 }

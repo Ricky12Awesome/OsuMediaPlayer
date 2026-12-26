@@ -153,6 +153,8 @@ impl Music {
         let s = &self.songs[index];
         let title = self.prefs.title(s).to_owned();
         let artist = self.prefs.artist(s).to_owned();
+        // One that is about to show would cover the menu of the row.
+        let tooltips = self.popup.is_none();
         let d = button(("song", at), cx, move |s, _, cx| s.play(at, cx))
             .aria_label(format!("{title} by {artist}"))
             .aria_selected(selected)
@@ -175,7 +177,7 @@ impl Music {
                     .child(
                         div()
                             .id(("title", index))
-                            .tooltip(hint(title.clone()))
+                            .when(tooltips, |d| d.tooltip(hint(title.clone())))
                             .truncate()
                             .title()
                             .when(current, |d| d.text_color(t.bright))
@@ -184,7 +186,7 @@ impl Music {
                     .child(
                         div()
                             .id(("artist", index))
-                            .tooltip(hint(artist.clone()))
+                            .when(tooltips, |d| d.tooltip(hint(artist.clone())))
                             .truncate()
                             .small()
                             .text_color(t.dim)

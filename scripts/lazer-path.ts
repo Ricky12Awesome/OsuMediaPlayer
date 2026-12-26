@@ -21,6 +21,7 @@ export function defaultLazerInstallPath(
   platform: string = process.platform,
   home = homedir(),
   appData = process.env.APPDATA,
+  dataHome = process.env.XDG_DATA_HOME,
 ): string {
   switch (platform) {
     case "win32":
@@ -31,7 +32,12 @@ export function defaultLazerInstallPath(
     case "darwin":
       return join(home, "Library", "Application Support", "osu");
     case "linux":
-      return join(home, ".local", "share", "osu");
+      return join(
+        dataHome && isAbsolute(dataHome)
+          ? dataHome
+          : join(home, ".local", "share"),
+        "osu",
+      );
     default:
       throw new Error(`Unsupported platform: ${platform}`);
   }

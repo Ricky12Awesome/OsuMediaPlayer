@@ -1,8 +1,15 @@
-use crate::{model::Song, prefs::Sort};
-use std::borrow::{Borrow, Cow};
-use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
-use unicode_normalization::UnicodeNormalization;
+use crate::{
+    model::{BeatmapSearchData, Song},
+    prefs::Sort,
+};
+use std::{
+    borrow::{Borrow, Cow},
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+};
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+
+mod search;
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Query {
@@ -15,186 +22,72 @@ pub struct Query {
     pub favorites: Option<HashSet<String>>,
 }
 
-mod search;
-
-pub(crate) fn norm(value: &str) -> String {
-    if value.is_ascii() {
-        return value.to_ascii_lowercase();
+pub(crate) fn norm(value: &str) -> Cow<'_, str> {
+    if !value.is_ascii() {
+        value.nfkc().collect::<String>().to_lowercase().into()
+    } else if value.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        value.to_ascii_lowercase().into()
+    } else {
+        value.into()
     }
-    value.nfkc().collect::<String>().to_lowercase()
 }
 
-fn sort_text(value: &str) -> Cow<'_, str> {
-    if value.is_ascii() {
-        return if value.bytes().any(|byte| byte.is_ascii_uppercase()) {
-            Cow::Owned(value.to_ascii_lowercase())
-        } else {
-            Cow::Borrowed(value)
-        };
-    }
-    let lower = norm(value);
-    Cow::Owned(
-        lower
+// Comparing these keys as plain strings ignores case and accents, and orders numbers by value.
+pub(crate) fn sort_key(value: &str) -> Cow<'_, str> {
+    let mut key = norm(value);
+    if !key.is_ascii() {
+        key = key
             .nfd()
-            .filter(|&ch| !unicode_normalization::char::is_combining_mark(ch))
-            .collect(),
-    )
+            .filter(|&ch| !is_combining_mark(ch))
+            .collect::<String>()
+            .into();
+    }
+    if key.bytes().any(|byte| byte.is_ascii_digit()) {
+        key = rank_numbers(&key).into();
+    }
+    key
 }
 
-pub(crate) fn compare_names(a: &str, b: &str) -> Ordering {
-    if a.is_ascii() && b.is_ascii() && !a.bytes().chain(b.bytes()).any(|ch| ch.is_ascii_uppercase())
-    {
-        return natural_cmp(a, b);
+// Of two numbers the longer is larger, so put the length in front. The length is made of
+// digits as well (8 is "8", 9 is "90", 10 is "91"), which keeps numbers in their place among
+// other characters.
+fn rank_numbers(text: &str) -> String {
+    let mut ranked = String::with_capacity(text.len() + 8);
+    let mut rest = text;
+    while let Some(start) = rest.find(|ch: char| ch.is_ascii_digit()) {
+        ranked.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest
+            .find(|ch: char| !ch.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let number = rest[..end].trim_start_matches('0');
+        ranked.extend(std::iter::repeat_n('9', number.len() / 9));
+        ranked.extend(char::from_digit((number.len() % 9) as u32, 10));
+        ranked.push_str(number);
+        rest = &rest[end..];
     }
-    natural_cmp(&sort_text(a), &sort_text(b))
+    ranked.push_str(rest);
+    ranked
 }
 
-fn natural_cmp(left: &str, right: &str) -> Ordering {
-    let (mut left, mut right) = (left.as_bytes(), right.as_bytes());
-    while let (Some(&a), Some(&b)) = (left.first(), right.first()) {
-        if a.is_ascii_digit() && b.is_ascii_digit() {
-            let a_end = left.iter().copied().take_while(u8::is_ascii_digit).count();
-            let b_end = right.iter().copied().take_while(u8::is_ascii_digit).count();
-            let a_digits = &left[left[..a_end]
-                .iter()
-                .take_while(|&&digit| digit == b'0')
-                .count()..a_end];
-            let b_digits = &right[right[..b_end]
-                .iter()
-                .take_while(|&&digit| digit == b'0')
-                .count()..b_end];
-            let order = a_digits
-                .len()
-                .cmp(&b_digits.len())
-                .then_with(|| a_digits.cmp(b_digits));
-            if order != Ordering::Equal {
-                return order;
-            }
-            left = &left[a_end..];
-            right = &right[b_end..];
-        } else {
-            if a != b {
-                return a.cmp(&b);
-            }
-            left = &left[1..];
-            right = &right[1..];
-        }
+pub fn tag_facets(songs: &[impl Borrow<Song>]) -> Vec<(String, usize)> {
+    let mut counts: HashMap<&str, (usize, usize)> = HashMap::new();
+    for tag in songs.iter().flat_map(|song| &song.borrow().tags) {
+        // Tags with equal keys, such as 1 and 01, stay in the order they appeared.
+        let seen = counts.len();
+        counts.entry(tag).or_insert((0, seen)).0 += 1;
     }
-    left.cmp(right)
-}
-
-pub fn facets(songs: &[impl Borrow<Song>], collections: bool) -> Vec<(String, usize)> {
-    let mut positions = HashMap::new();
-    let mut counts: Vec<(&str, usize)> = Vec::new();
-    for song in songs {
-        let song = song.borrow();
-        let values = if collections {
-            &song.collections
-        } else {
-            &song.tags
-        };
-        for value in values {
-            let position = *positions.entry(value.as_str()).or_insert_with(|| {
-                counts.push((value, 0));
-                counts.len() - 1
-            });
-            counts[position].1 += 1;
-        }
-    }
-    let mut keyed: Vec<_> = counts
-        .into_iter()
-        .map(|(name, count)| (sort_text(name), name, count))
-        .collect();
-    keyed.sort_by(|(a_key, _, a_count), (b_key, _, b_count)| {
-        let count_order = if collections {
-            Ordering::Equal
-        } else {
-            b_count.cmp(a_count)
-        };
-        count_order.then_with(|| natural_cmp(a_key, b_key))
-    });
-    keyed
-        .into_iter()
-        .map(|(_, name, count)| (name.to_owned(), count))
+    let mut tags: Vec<_> = counts.into_iter().collect();
+    tags.sort_by_cached_key(|&(tag, (count, seen))| (Reverse(count), sort_key(tag), seen));
+    tags.into_iter()
+        .map(|(tag, (count, _))| (tag.to_owned(), count))
         .collect()
 }
 
-enum SortValue<'a> {
-    Text(Cow<'a, str>),
-    Date(i64),
-    Number(f64),
-}
-
-impl SortValue<'_> {
-    fn compare(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Text(left), Self::Text(right)) => natural_cmp(left, right),
-            (Self::Date(left), Self::Date(right)) => left.cmp(right),
-            (Self::Number(left), Self::Number(right)) => left
-                .partial_cmp(right)
-                .unwrap_or_else(|| left.total_cmp(right)),
-            _ => unreachable!("sort values for a query have the same type"),
-        }
-    }
-}
-
-fn sort_value(song: &Song, sort: Sort) -> SortValue<'_> {
-    if let Some(keys) = &song.realm_order {
-        match sort {
-            Sort::Duration => {
-                return SortValue::Number(
-                    song.beatmap_search
-                        .iter()
-                        .map(|map| map.duration)
-                        .reduce(f64::min)
-                        .unwrap_or(song.duration),
-                );
-            }
-            Sort::Bpm => {
-                return SortValue::Number(
-                    song.beatmap_search
-                        .iter()
-                        .map(|map| map.bpm)
-                        .reduce(f64::min)
-                        .unwrap_or(song.bpm),
-                );
-            }
-            Sort::Tags => return SortValue::Text(sort_text(&keys.tags)),
-            Sort::Stars => return SortValue::Number(keys.stars),
-            Sort::Added => return SortValue::Date(keys.added),
-            _ => {}
-        }
-    }
-    match sort {
-        Sort::Artist => SortValue::Text(sort_text(&song.artist)),
-        Sort::Collection => SortValue::Text(sort_text(
-            song.collections.first().map_or("", String::as_str),
-        )),
-        Sort::Tags => SortValue::Text(Cow::Owned(sort_text(&song.tags.join(" ")).into_owned())),
-        Sort::Added => SortValue::Date(song.added_at),
-        Sort::DateAdded => SortValue::Date(song.date_added_at),
-        Sort::DateSubmitted => SortValue::Date(song.date_submitted_at),
-        Sort::DateRanked => SortValue::Date(song.date_ranked_at),
-        Sort::LastPlayed => SortValue::Date(song.last_played_at),
-        Sort::Bpm => SortValue::Number(song.bpm),
-        Sort::Duration => SortValue::Number(song.duration),
-        Sort::Stars => SortValue::Number(song.stars),
-        Sort::Title => SortValue::Text(sort_text(
-            song.title_unicode
-                .as_deref()
-                .filter(|title| !title.is_empty())
-                .unwrap_or(&song.title),
-        )),
-    }
-}
-
 pub fn collection_facets(songs: &[impl Borrow<Song>], names: Vec<String>) -> Vec<(String, usize)> {
-    let mut counts: HashMap<_, usize> = HashMap::new();
-    for song in songs {
-        let song = song.borrow();
-        for name in &song.collections {
-            *counts.entry(name.as_str()).or_default() += 1;
-        }
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for name in songs.iter().flat_map(|song| &song.borrow().collections) {
+        *counts.entry(name).or_default() += 1;
     }
     names
         .into_iter()
@@ -206,103 +99,87 @@ pub fn collection_facets(songs: &[impl Borrow<Song>], names: Vec<String>) -> Vec
 }
 
 pub fn query(songs: &[impl Borrow<Song>], options: &Query) -> Vec<usize> {
-    // Bound the search to 1,000 UTF-16 code units.
-    let mut remaining = 1000;
-    let end = options
-        .search
-        .char_indices()
-        .find_map(|(index, ch)| {
-            remaining -= ch.len_utf16() as i32;
-            (remaining < 0).then_some(index)
-        })
-        .unwrap_or(options.search.len());
-    let search = search::Search::parse(&options.search[..end], chrono::Utc::now());
+    let matches = filter(options);
+    let mut order: Vec<_> = (0..songs.len())
+        .filter(|&index| matches(songs[index].borrow()))
+        .collect();
+    sort(songs, &mut order, options.sort);
+    if options.descending {
+        order.reverse();
+    }
+    order
+}
+
+fn filter(options: &Query) -> impl Fn(&Song) -> bool {
+    // Bound the search to 1,000 UTF-16 code units, without half of a pair at the end.
+    let text: String = char::decode_utf16(options.search.encode_utf16().take(1000))
+        .map_while(Result::ok)
+        .collect();
+    let search = search::Search::parse(&text, chrono::Utc::now());
     let collection = norm(&options.collection);
-    let tags: HashSet<_> = options
+    let tags: Vec<_> = options
         .tags
         .iter()
         .map(|tag| norm(tag))
         .filter(|tag| !tag.is_empty())
         .collect();
-    // The C++ transaction enumerates maps in Realm title order. Stable filtering
-    // preserves that order, including ties and missing Unicode titles.
-    let ordered = songs
-        .first()
-        .is_some_and(|song| song.borrow().realm_order.is_some())
-        && matches!(options.sort, Sort::Title | Sort::Collection);
-    let mut matched = Vec::new();
-    let mut keyed = Vec::new();
-    for (index, song) in songs.iter().enumerate() {
-        let song = song.borrow();
-        if options
+    let has = |names: &[String], wanted: &str| names.iter().any(|name| norm(name) == wanted);
+    move |song| {
+        let has_tag = |tag: &Cow<'_, str>| has(&song.tags, tag);
+        options
             .favorites
             .as_ref()
-            .is_some_and(|favorites| !favorites.contains(&song.id))
-            || (!collection.is_empty()
-                && !song.collections.iter().any(|name| norm(name) == collection))
-        {
-            continue;
-        }
-        if !tags.is_empty() {
-            let matching = song
-                .tags
-                .iter()
-                .map(|tag| norm(tag))
-                .filter(|tag| tags.contains(tag));
-            let matches = if options.tag_all {
-                matching.collect::<HashSet<_>>().len() == tags.len()
-            } else {
-                matching.into_iter().next().is_some()
-            };
-            if !matches {
-                continue;
-            }
-        }
-        if search.matches(song) {
-            if ordered {
-                matched.push(index);
-                continue;
-            }
-            let title = sort_text(&song.title);
-            let primary = match options.sort {
-                Sort::Title if song.title_unicode.as_deref().is_none_or(str::is_empty) => None,
-                sort => Some(sort_value(song, sort)),
-            };
-            keyed.push((index, primary, title));
-        }
+            .is_none_or(|favorites| favorites.contains(&song.id))
+            && (collection.is_empty() || has(&song.collections, &collection))
+            && (tags.is_empty()
+                || if options.tag_all {
+                    tags.iter().all(has_tag)
+                } else {
+                    tags.iter().any(has_tag)
+                })
+            && search.matches(song)
     }
-    if ordered {
-        if options.sort == Sort::Collection {
-            matched.sort_by_key(|&i| {
-                songs[i]
-                    .borrow()
-                    .realm_order
-                    .as_ref()
-                    .map_or(usize::MAX, |v| v.collection)
-            });
+}
+
+// Songs arrive in Realm's title order and the matches are still in it, so sorting by title
+// has nothing to do, and every sort here is stable to fall back on it.
+fn sort(songs: &[impl Borrow<Song>], order: &mut [usize], sort: Sort) {
+    match sort {
+        Sort::Artist => sort_by(songs, order, |song| sort_key(&song.artist)),
+        Sort::Tags => sort_by(songs, order, |song| sort_key(&song.realm_order.tags)),
+        Sort::Added => sort_by(songs, order, |song| song.realm_order.added),
+        Sort::DateAdded => sort_by(songs, order, |song| song.date_added_at),
+        Sort::DateSubmitted => sort_by(songs, order, |song| song.date_submitted_at),
+        Sort::DateRanked => sort_by(songs, order, |song| song.date_ranked_at),
+        Sort::LastPlayed => sort_by(songs, order, |song| song.last_played_at),
+        Sort::Stars => sort_by(songs, order, |song| rank(song.realm_order.stars)),
+        Sort::Duration => sort_by(songs, order, |song| lowest(song, |map| map.duration)),
+        Sort::Bpm => sort_by(songs, order, |song| lowest(song, |map| map.bpm)),
+        Sort::Collection => {
+            order.sort_by_key(|&index| songs[index].borrow().realm_order.collection)
         }
-        if options.descending {
-            matched.reverse();
-        }
-        return matched;
+        Sort::Title => {}
     }
-    keyed.sort_unstable_by(
-        |(a_index, a_primary, a_title), (b_index, b_primary, b_title)| {
-            let order = match (a_primary, b_primary) {
-                (Some(a), Some(b)) => a.compare(b),
-                (Some(SortValue::Text(a)), None) => natural_cmp(a, b_title),
-                (None, Some(SortValue::Text(b))) => natural_cmp(a_title, b),
-                _ => Ordering::Equal,
-            };
-            order
-                .then_with(|| natural_cmp(a_title, b_title))
-                .then_with(|| a_index.cmp(b_index))
-        },
-    );
-    if options.descending {
-        keyed.reverse();
-    }
-    keyed.into_iter().map(|(index, _, _)| index).collect()
+}
+
+fn sort_by<'a, S: Borrow<Song>, K: Ord>(
+    songs: &'a [S],
+    order: &mut [usize],
+    key: impl Fn(&'a Song) -> K,
+) {
+    order.sort_by_cached_key(|&index| {
+        let song = songs[index].borrow();
+        (key(song), sort_key(&song.title))
+    });
+}
+
+// The reader never stores a negative number, and the bits of others sort like their values.
+fn rank(number: f64) -> u64 {
+    number.to_bits()
+}
+
+fn lowest(song: &Song, value: fn(&BeatmapSearchData) -> f64) -> Option<u64> {
+    song.beatmap_search.iter().map(|map| rank(value(map))).min()
 }
 
 #[cfg(test)]

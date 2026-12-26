@@ -123,7 +123,7 @@ fn index(options: Options) -> Result<()> {
     let indexed = start.elapsed();
     let order = query::query(&songs, &query::Query::default());
     let collections = query::collection_facets(&songs, collection_names);
-    let tags = query::facets(&songs, false);
+    let tags = query::tag_facets(&songs);
     println!(
         "{} songs, {} collections, {} tags. Library and cache {:.2?}, including sort and facets {:.2?}",
         order.len(),

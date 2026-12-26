@@ -12,8 +12,16 @@ import {
 
 test("default lazer paths cover all supported platforms", () => {
   assert.equal(
-    defaultLazerInstallPath("linux", "/home/player"),
+    defaultLazerInstallPath("linux", "/home/player", undefined, ""),
     "/home/player/.local/share/osu",
+  );
+  assert.equal(
+    defaultLazerInstallPath("linux", "/home/player", undefined, "relative"),
+    "/home/player/.local/share/osu",
+  );
+  assert.equal(
+    defaultLazerInstallPath("linux", "/home/player", undefined, "/data"),
+    "/data/osu",
   );
   assert.equal(
     defaultLazerInstallPath("darwin", "/Users/player"),
