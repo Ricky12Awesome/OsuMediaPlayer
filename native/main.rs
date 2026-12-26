@@ -177,13 +177,7 @@ fn main() -> Result<()> {
             collection_names,
         } = library::load(&path, &cache, &AtomicBool::new(false), |_, _| {})?;
         let indexed = start.elapsed();
-        let order = query::query(
-            &songs,
-            &query::Query {
-                sort: "title".into(),
-                ..Default::default()
-            },
-        );
+        let order = query::query(&songs, &query::Query::default());
         let collections = query::collection_facets(&songs, collection_names);
         let tags = query::facets(&songs, false);
         println!(

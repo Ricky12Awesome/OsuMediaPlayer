@@ -7,7 +7,7 @@ use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
 };
 
-use crate::model::Song;
+use crate::{model::Song, prefs::DiscordUnicode};
 
 pub struct Services {
     media: Option<MediaControls>,
@@ -53,7 +53,7 @@ impl Services {
         title_unicode: bool,
         artist_unicode: bool,
         discord: bool,
-        discord_unicode: &str,
+        discord_unicode: DiscordUnicode,
     ) {
         self.discord
             .update(song.filter(|_| discord && playing).and_then(|song| {

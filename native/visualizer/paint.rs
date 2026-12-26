@@ -1,4 +1,4 @@
-use super::{Settings, signal::Frame};
+use super::{LinePosition, Mode, Settings, Style, signal::Frame};
 use gpui::{
     Background, Bounds, Hsla, PathBuilder, Pixels, Point, Rgba, Window, linear_color_stop,
     linear_gradient, point, px,
@@ -45,7 +45,7 @@ pub(super) fn draw(
         ],
         length: size * settings.bar_length / 100.0,
         thickness: settings.line_thickness
-            * if settings.style == "wire-line" {
+            * if settings.style == Style::WireLine {
                 1.5
             } else {
                 1.0
@@ -143,10 +143,12 @@ struct Geometry<'a> {
 impl Geometry<'_> {
     fn draw(&self, painter: &mut Painter, width: f32, height: f32, spread: f32, alpha: f32) {
         let radius = width.min(height) * self.settings.radius / 100.0;
-        match self.settings.style.as_str() {
-            "circle" => self.circle(painter, radius, spread, alpha),
-            "ring" => self.ring(painter, radius, spread, alpha),
-            _ => self.line(painter, width, height, spread, alpha),
+        match self.settings.style {
+            Style::Circle => self.circle(painter, radius, spread, alpha),
+            Style::Ring => self.ring(painter, radius, spread, alpha),
+            Style::Line | Style::WireLine | Style::RippleLine => {
+                self.line(painter, width, height, spread, alpha)
+            }
         }
     }
 
@@ -232,8 +234,8 @@ impl Geometry<'_> {
     }
 
     fn line(&self, painter: &mut Painter, width: f32, height: f32, spread: f32, alpha: f32) {
-        let placement = self.settings.line_position.as_str();
-        let vertical = matches!(placement, "left" | "right" | "middle-vertical");
+        let placement = self.settings.line_position;
+        let vertical = placement.is_vertical();
         let (dimension, cross, center, anchor) = if vertical {
             (height, width, self.center[1], self.center[0])
         } else {
@@ -243,10 +245,10 @@ impl Geometry<'_> {
         let length = self.length * self.boom;
         let margin = thickness + length * self.offset;
         let (baseline, direction) = match placement {
-            "top" | "left" => (anchor - cross * 0.5 + margin, 1.0),
-            "bottom" | "right" => (anchor + cross * 0.5 - margin, -1.0),
-            "middle-horizontal" => (anchor, -1.0),
-            _ => (anchor, 1.0),
+            LinePosition::Top | LinePosition::Left => (anchor - cross * 0.5 + margin, 1.0),
+            LinePosition::Bottom | LinePosition::Right => (anchor + cross * 0.5 - margin, -1.0),
+            LinePosition::MiddleHorizontal => (anchor, -1.0),
+            LinePosition::MiddleVertical => (anchor, 1.0),
         };
         let span = dimension * (1.0 - 2.0 * self.settings.line_padding / 100.0) * self.scale;
         let n = self.settings.bar_count;
@@ -261,8 +263,9 @@ impl Geometry<'_> {
             }
         };
 
-        let ripple = self.settings.style == "ripple-line";
-        if ripple || self.settings.style == "wire-line" || self.settings.mode == "waveform" {
+        let ripple = self.settings.style == Style::RippleLine;
+        if ripple || self.settings.style == Style::WireLine || self.settings.mode == Mode::Waveform
+        {
             let segments = if ripple { n * self.subdivisions() } else { n };
             let edge = |index: usize, upper: bool| {
                 // Band samples are at slot centers, with flat extensions to the endpoints.

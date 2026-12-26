@@ -2,7 +2,10 @@ mod paint;
 mod settings;
 mod signal;
 
-pub use settings::{FrequencyRange, Settings};
+pub use settings::{
+    ColorMode, FFT_SIZES, FRAME_RATES, FrequencyRange, FrequencyScale, LinePosition, Mode,
+    RESOLUTIONS, Settings, Style,
+};
 
 use gpui::{AnyElement, Hsla, IntoElement, Styled, canvas, rgb};
 use std::{
@@ -89,7 +92,7 @@ impl Visualizer {
         let frame = self.signal.frame;
         let angle = self.angle;
         let settings = settings.clone();
-        let colors = if settings.color_mode == "custom" {
+        let colors = if settings.color_mode == ColorMode::Custom {
             [
                 parse_color(&settings.color1).unwrap_or(accent),
                 parse_color(&settings.color2).unwrap_or(secondary),

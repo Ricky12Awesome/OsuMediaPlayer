@@ -1,4 +1,4 @@
-use super::{FrequencyRange, Settings};
+use super::{FrequencyRange, FrequencyScale, Mode, Settings};
 use rustfft::{Fft, FftPlanner, num_complex::Complex32};
 use std::{f32::consts::TAU, sync::Arc};
 
@@ -88,17 +88,17 @@ impl Signal {
             count
         };
         let mut targets = [0.0; MAX_BARS];
-        match settings.mode.as_str() {
-            "spectrum" => map_ranges(spectrum, settings, &mut targets[..bands]),
-            "waveform" if !waveform.is_empty() => {
+        match settings.mode {
+            Mode::Spectrum => map_ranges(spectrum, settings, &mut targets[..bands]),
+            Mode::Waveform if !waveform.is_empty() => {
                 for (index, target) in targets[..bands].iter_mut().enumerate() {
                     let start = index * waveform.len() / bands;
                     let end = ((index + 1) * waveform.len() / bands).max(start + 1);
                     *target = power(&waveform[start..end]) * std::f32::consts::SQRT_2;
                 }
             }
-            "energy" => targets[..bands].fill(energy / gain),
-            _ => {}
+            Mode::Waveform => {}
+            Mode::Energy => targets[..bands].fill(energy / gain),
         }
 
         let trace_len = waveform.len().min(1024);
@@ -117,12 +117,12 @@ impl Signal {
                 index = bands - 1 - index;
             }
             let level = targets[index] * gain;
-            let target = if settings.mode == "spectrum" {
+            let target = if settings.mode == Mode::Spectrum {
                 level.tanh()
             } else {
                 level.min(1.0)
             };
-            let trace = if settings.mode == "waveform" {
+            let trace = if settings.mode == Mode::Waveform {
                 let sample = trace_start + index * trace_len.saturating_sub(1) / (bands - 1).max(1);
                 (sample_value(waveform.get(sample).copied().unwrap_or_default()) * gain)
                     .clamp(-1.0, 1.0)
@@ -165,7 +165,7 @@ fn smooth(value: &mut f32, target: f32, dt: f32, duration: f32) {
 
 fn map_ranges(spectrum: &[f32], settings: &Settings, output: &mut [f32]) {
     let ranges = &settings.frequency_ranges;
-    let log = settings.frequency_scale == "log";
+    let log = settings.frequency_scale == FrequencyScale::Log;
     let count = output.len();
     if ranges.len() > count {
         for (i, value) in output.iter_mut().enumerate() {
@@ -270,7 +270,7 @@ mod tests {
     fn waveform_mirror_keeps_signed_trace_and_reverse_flips_it() {
         let mut signal = Signal::default();
         let mut settings = Settings {
-            mode: "waveform".into(),
+            mode: Mode::Waveform,
             bar_count: 9,
             mirror: true,
             sensitivity: 1.0,

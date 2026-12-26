@@ -4,9 +4,9 @@
 //! `OSU_SHOTS_LIBRARY` and `OSU_SHOTS_OUT` default to the synthetic library and test-results.
 use super::{
     Music, Options, Popup,
-    tests::{click, draw, move_mouse, placed, wait_for_library},
+    tests::{draw, move_mouse, placed, press, press_right, wait_for_library},
 };
-use gpui::{HeadlessAppContext, MouseButton, WindowHandle, prelude::*, px, size};
+use gpui::{HeadlessAppContext, SharedString, WindowHandle, prelude::*, px, size};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 type Win = WindowHandle<Music>;
@@ -15,33 +15,24 @@ fn settle(cx: &mut HeadlessAppContext, win: Win) {
     // Thumbnails arrive a few at a time, and each batch asks for another frame.
     for _ in 0..40 {
         draw(cx, win);
-        if win.update(cx, |s, _, _| s.pending.is_empty()).unwrap() {
+        if win
+            .update(cx, |s, _, _| s.thumbs.pending.is_empty())
+            .unwrap()
+        {
             break;
         }
     }
     draw(cx, win);
 }
 
-fn press(cx: &mut HeadlessAppContext, win: Win, id: impl Into<gpui::ElementId>, b: MouseButton) {
-    let at = placed(id).center();
-    click(cx, win, at.x.into(), at.y.into(), b);
-}
-
 fn apply(cx: &mut HeadlessAppContext, win: Win, token: &str) {
     let (key, value) = token.split_once('=').unwrap_or((token, ""));
     let number = || value.parse::<f32>().unwrap();
     match key {
-        "tags" => press(cx, win, "tags", MouseButton::Left),
-        "collections" => press(cx, win, "collection", MouseButton::Left),
-        "sort" => press(cx, win, "sort", MouseButton::Left),
-        "queue" => press(cx, win, "queue", MouseButton::Left),
-        "click" => press(
-            cx,
-            win,
-            gpui::SharedString::from(value.replace('_', " ")),
-            MouseButton::Left,
-        ),
-        "menu" => press(cx, win, ("song", number() as usize), MouseButton::Right),
+        "tags" | "sort" | "queue" => press(cx, win, SharedString::from(key.to_owned())),
+        "collections" => press(cx, win, "collection"),
+        "click" => press(cx, win, SharedString::from(value.replace('_', " "))),
+        "menu" => press_right(cx, win, ("song", number() as usize)),
         "hover-song" => {
             let at = placed(("song", number() as usize)).center();
             move_mouse(cx, win, at.x.into(), at.y.into());
@@ -59,10 +50,10 @@ fn apply(cx: &mut HeadlessAppContext, win: Win, token: &str) {
                     "settings" => s.prefs.settings_open = true,
                     "visualizer" => {
                         s.prefs.settings_open = true;
-                        s.settings_visualizer = true;
+                        s.panel.visualizer = true;
                     }
                     "scroll" => {
-                        let handle = &s.settings_scroll[s.settings_visualizer as usize];
+                        let handle = &s.panel.scroll[s.panel.visualizer as usize];
                         handle.set_offset(gpui::point(px(0.), px(-number())));
                     }
                     "list-scroll" => s
@@ -119,7 +110,9 @@ fn apply(cx: &mut HeadlessAppContext, win: Win, token: &str) {
                     "controls-left" => s.prefs.controls_left = true,
                     "hide-list" => s.prefs.sidebar_hidden = true,
                     "no-caption" => s.prefs.caption = false,
-                    "caption" => s.prefs.caption_position = value.into(),
+                    "caption" => {
+                        s.prefs.caption_position = serde_json::from_value(value.into()).unwrap()
+                    }
                     "plain" => s.prefs.dynamic = false,
                     "dim" => s.prefs.dim = number(),
                     "debug" => {

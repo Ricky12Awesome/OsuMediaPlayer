@@ -6,56 +6,122 @@ use std::{
     time::Duration,
 };
 
-use gpui::{Hsla, ImageFrame, RenderImage, rgb, rgba};
+use gpui::{Hsla, ImageFrame, RenderImage};
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage, imageops};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BlurStyle {
+    #[default]
+    None,
+    Classic,
+    Frosted,
+    Focus,
+    Directional,
+}
+
+impl BlurStyle {
+    pub const ALL: &[(Self, &str)] = &[
+        (Self::None, "None"),
+        (Self::Classic, "Classic"),
+        (Self::Frosted, "Frosted glass"),
+        (Self::Focus, "Focus"),
+        (Self::Directional, "Directional"),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+impl Direction {
+    pub const ALL: &[(Self, &str)] = &[
+        (Self::Horizontal, "Horizontal"),
+        (Self::Vertical, "Vertical"),
+    ];
+}
+
+/// How the background artwork and video are blurred.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Blur {
+    pub amount: f32,
+    pub style: BlurStyle,
+    pub direction: Direction,
+}
+
+impl Blur {
+    fn enabled(self) -> bool {
+        self.style != BlurStyle::None && self.amount.is_finite() && self.amount > 0.0
+    }
+}
+
+/// Every color in the interface. Artwork tints it; the layout never picks its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
+    // The accent, its hover shade, a soft shade for text, and what sits on top of it.
     pub accent: Hsla,
     pub bright: Hsla,
     pub pale: Hsla,
+    pub on_accent: Hsla,
+    pub danger: Hsla,
+    // Text, from strongest to faintest.
     pub text: Hsla,
-    pub deep: Hsla,
-    pub scrollbar: Hsla,
-    pub selection: Hsla,
+    pub dim: Hsla,
+    pub faint: Hsla,
+    // Surfaces, from back to front.
     pub app: Hsla,
-    pub list: Hsla,
-    pub transport: Hsla,
-    pub subtle: Hsla,
-    pub option: Hsla,
-    pub muted: Hsla,
-    pub row: Hsla,
+    pub panel: Hsla,
+    pub raised: Hsla,
+    // Translucent layers that read the same on any surface.
+    pub field: Hsla,
     pub hover: Hsla,
-    pub selected: Hsla,
     pub border: Hsla,
-    pub range: Hsla,
-    pub art_start: Hsla,
-    pub art_end: Hsla,
+    pub track: Hsla,
+    // The gradient behind songs without artwork.
+    pub art: [Hsla; 2],
 }
+
+impl gpui::Global for Theme {}
 
 impl Default for Theme {
     fn default() -> Self {
+        Self::new([333.0, 100.0, 70.0], [270.0, 18.0], [270.0, 32.0])
+    }
+}
+
+impl Theme {
+    fn new(accent: [f32; 3], surface: [f32; 2], art: [f32; 2]) -> Self {
+        let [hue, saturation, light] = accent;
+        let [tint, depth] = surface;
+        let layer = |alpha| hsl(tint, depth + 10.0, 78.0, alpha);
+        let accent = hsl(hue, saturation, light, 1.0);
+        // Blues and purples are far darker than a yellow of the same lightness.
+        let on_accent = if luminance(accent) > 0.19 { 6.0 } else { 98.0 };
         Self {
-            accent: rgb(0xff66aa).into(),
-            bright: rgb(0xff85bb).into(),
-            pale: rgb(0xffb3d5).into(),
-            text: rgb(0xffd0e5).into(),
-            deep: rgb(0x15101c).into(),
-            scrollbar: rgb(0x49414f).into(),
-            selection: rgba(0xff66aa66).into(),
-            app: rgb(0x15131c).into(),
-            list: rgba(0x1d1925f7).into(),
-            transport: rgb(0x211b29).into(),
-            subtle: rgb(0x221e2b).into(),
-            option: rgb(0x28232f).into(),
-            muted: rgb(0x2a2032).into(),
-            row: rgba(0x211c280a).into(),
-            hover: rgb(0x27202f).into(),
-            selected: rgb(0x2b2235).into(),
-            border: rgba(0xffffff0d).into(),
-            range: rgb(0x44364d).into(),
-            art_start: rgb(0x644b78).into(),
-            art_end: rgb(0x31283a).into(),
+            accent,
+            bright: hsl(hue, saturation, 76.0, 1.0),
+            pale: hsl(hue, (saturation - 4.0).min(82.0), 84.0, 1.0),
+            on_accent: hsl(hue, 60.0, on_accent, 1.0),
+            danger: hsl(346.0, 58.0, 48.0, 1.0),
+            text: hsl(tint, 20.0, 95.0, 1.0),
+            dim: hsl(tint, 13.0, 71.0, 1.0),
+            faint: hsl(tint, 10.0, 56.0, 1.0),
+            app: hsl(tint, depth, 6.0, 1.0),
+            panel: hsl(tint, depth, 9.0, 1.0),
+            raised: hsl(tint, depth, 14.0, 1.0),
+            field: layer(0.07),
+            hover: layer(0.09),
+            border: layer(0.11),
+            track: layer(0.2),
+            art: [
+                hsl(tint, saturation.min(60.0), 34.0, 1.0),
+                hsl(art[0], art[1], 18.0, 1.0),
+            ],
         }
     }
 }
@@ -95,7 +161,7 @@ fn render(image: RgbaImage) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::from_frames([frame])))
 }
 
-// These two small textures are shared by every song and never change with the viewport.
+/// Fills the stage for songs without artwork.
 pub fn backdrop() -> Arc<RenderImage> {
     static IMAGE: std::sync::OnceLock<Arc<RenderImage>> = std::sync::OnceLock::new();
     IMAGE
@@ -124,28 +190,7 @@ pub fn backdrop() -> Arc<RenderImage> {
         .clone()
 }
 
-pub fn grain() -> Arc<RenderImage> {
-    static IMAGE: std::sync::OnceLock<Arc<RenderImage>> = std::sync::OnceLock::new();
-    IMAGE
-        .get_or_init(|| {
-            render(RgbaImage::from_fn(250, 250, |x, y| {
-                image::Rgba(if x % 5 == 2 && y % 5 == 2 {
-                    [255, 255, 255, 17]
-                } else {
-                    [0; 4]
-                })
-            }))
-            .unwrap()
-        })
-        .clone()
-}
-
-pub fn load(
-    path: &Path,
-    blur: f32,
-    style: &str,
-    direction: &str,
-) -> Option<(Arc<RenderImage>, Theme)> {
+pub fn load(path: &Path, blur: Blur) -> Option<(Arc<RenderImage>, Theme)> {
     let image = decode(path)?;
     let sample = image
         .resize_exact(64, 64, imageops::FilterType::Triangle)
@@ -157,7 +202,7 @@ pub fn load(
         image
     };
     let image = image.into_rgba8();
-    let image = apply_blur(image, blur, style, direction);
+    let image = apply_blur(image, blur);
     Some((render(image)?, theme))
 }
 
@@ -167,13 +212,8 @@ pub fn thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
 }
 
 /// Processes the first frame. Returns None when the caller can retain its original frame.
-pub fn blur_frame(
-    image: &RenderImage,
-    blur: f32,
-    style: &str,
-    direction: &str,
-) -> Option<Arc<RenderImage>> {
-    if !blur_enabled(blur, style) {
+pub fn blur_frame(image: &RenderImage, blur: Blur) -> Option<Arc<RenderImage>> {
+    if !blur.enabled() {
         return None;
     }
     let size = image.size(0);
@@ -189,7 +229,7 @@ pub fn blur_frame(
         pixel.swap(0, 2);
     }
     let rgba = RgbaImage::from_raw(width, height, pixels)?;
-    let mut frame = apply_blur(rgba, blur, style, direction);
+    let mut frame = apply_blur(rgba, blur);
     for pixel in frame.pixels_mut() {
         pixel.0.swap(0, 2);
     }
@@ -301,34 +341,28 @@ fn extract_theme(sample: &RgbaImage) -> Option<Theme> {
     };
     let surface_saturation = (saturation.max(24.0) * 0.42).clamp(12.0, 36.0);
     let accent_saturation = (saturation.max(48.0) + 12.0).clamp(58.0, 88.0);
-    let surface = |light, alpha| hsl(hue, surface_saturation, light, alpha);
-    Some(Theme {
-        accent: hsl(
+    Some(Theme::new(
+        [
             hue,
             accent_saturation,
             (light * 0.34 + 51.0).clamp(57.0, 68.0),
-            1.0,
-        ),
-        bright: hsl(hue, accent_saturation, 74.0, 1.0),
-        pale: hsl(hue, (accent_saturation - 4.0).clamp(54.0, 82.0), 82.0, 1.0),
-        text: hsl(hue, (accent_saturation - 12.).clamp(45., 76.), 79., 1.),
-        deep: surface(7.5, 1.),
-        scrollbar: hsl(hue, surface_saturation + 8., 31., 1.),
-        selection: hsl(hue, accent_saturation, 62., 0.4),
-        app: surface(7.0, 1.0),
-        list: surface(10.0, 0.97),
-        transport: surface(11.0, 1.0),
-        subtle: surface(13.0, 1.0),
-        option: surface(16.0, 1.0),
-        muted: surface(18.0, 1.0),
-        row: surface(11.0, 0.5),
-        hover: surface(16.0, 1.0),
-        selected: surface(19.0, 1.0),
-        border: hsl(hue, surface_saturation + 10.0, 70.0, 0.13),
-        range: hsl(hue, surface_saturation + 8.0, 27.0, 1.0),
-        art_start: hsl(hue, accent_saturation, 35.0, 1.0),
-        art_end: hsl(secondary_hue, secondary_saturation.max(32.0), 20.0, 1.0),
-    })
+        ],
+        [hue, surface_saturation],
+        [secondary_hue, secondary_saturation.max(32.0)],
+    ))
+}
+
+/// The WCAG relative luminance, from 0 for black to 1 for white.
+fn luminance(color: Hsla) -> f32 {
+    let color = gpui::Rgba::from(color);
+    let linear = |c: f32| {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
 }
 
 fn hsl(hue: f32, saturation: f32, light: f32, alpha: f32) -> Hsla {
@@ -340,18 +374,17 @@ fn hsl(hue: f32, saturation: f32, light: f32, alpha: f32) -> Hsla {
     }
 }
 
-fn blur_enabled(blur: f32, style: &str) -> bool {
-    blur.is_finite()
-        && blur > 0.0
-        && matches!(style, "classic" | "directional" | "frosted" | "focus")
-}
-
-fn apply_blur(mut image: RgbaImage, blur: f32, style: &str, direction: &str) -> RgbaImage {
-    if !blur_enabled(blur, style) {
+fn apply_blur(mut image: RgbaImage, blur: Blur) -> RgbaImage {
+    if !blur.enabled() {
         return image;
     }
+    let Blur {
+        amount,
+        style,
+        direction,
+    } = blur;
     let (width, height) = image.dimensions();
-    let original = (style == "focus").then(|| image.clone());
+    let original = (style == BlurStyle::Focus).then(|| image.clone());
     for pixel in image.pixels_mut() {
         let alpha = u16::from(pixel[3]);
         for channel in &mut pixel.0[..3] {
@@ -360,7 +393,7 @@ fn apply_blur(mut image: RgbaImage, blur: f32, style: &str, direction: &str) -> 
     }
 
     // Three box passes approximate a Gaussian with constant work per pixel.
-    let sigma = blur.min(24.0);
+    let sigma = amount.min(24.0);
     let lower = ((4.0 * sigma * sigma + 1.0).sqrt().floor() as usize - 1) / 2;
     let upper_passes = ((3.0 * sigma * sigma - 3.0 * (lower * (lower + 1)) as f32)
         / (2 * (lower + 1)) as f32)
@@ -372,7 +405,8 @@ fn apply_blur(mut image: RgbaImage, blur: f32, style: &str, direction: &str) -> 
             continue;
         }
         for horizontal in [true, false] {
-            if style != "directional" || horizontal == (direction == "horizontal") {
+            if style != BlurStyle::Directional || horizontal == (direction == Direction::Horizontal)
+            {
                 box_pass(&image, &mut scratch, radius, horizontal);
                 std::mem::swap(&mut image, &mut scratch);
             }
@@ -385,7 +419,7 @@ fn apply_blur(mut image: RgbaImage, blur: f32, style: &str, direction: &str) -> 
                 *channel = ((u32::from(*channel) * 255 + alpha.get() / 2) / alpha).min(255) as u8;
             }
         }
-        if style == "frosted" {
+        if style == BlurStyle::Frosted {
             let [r, g, b, _] = pixel.0.map(f32::from);
             let luma = 0.213 * r + 0.715 * g + 0.072 * b;
             for (channel, tint) in pixel.0[..3].iter_mut().zip([18.0, 24.0, 30.0]) {
@@ -465,8 +499,33 @@ mod tests {
         }
         let theme = extract_theme(&sample).unwrap();
         assert_eq!(theme.accent, hsl(0.0, 88.0, 68.0, 1.0));
-        assert_eq!(theme.list.a, 0.97);
         assert!(extract_theme(&RgbaImage::new(64, 64)).is_none());
+    }
+
+    #[test]
+    fn text_stays_readable_whatever_the_artwork() {
+        let contrast = |a, b| {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        let mut themes = vec![Theme::default()];
+        for hue in 0..24 {
+            for (saturation, light) in [(100.0, 50.0), (100.0, 90.0), (40.0, 20.0), (0.0, 50.0)] {
+                let color = gpui::Rgba::from(hsl(hue as f32 * 15.0, saturation, light, 1.0));
+                let [r, g, b] = [color.r, color.g, color.b].map(|c| (c * 255.0) as u8);
+                let sample = RgbaImage::from_pixel(64, 64, Rgba([r, g, b, 255]));
+                themes.push(extract_theme(&sample).unwrap());
+            }
+        }
+        for t in themes {
+            for surface in [t.app, t.panel, t.raised] {
+                assert!(contrast(t.text, surface) >= 12.0, "text {t:?}");
+                assert!(contrast(t.dim, surface) >= 5.5, "dim {t:?}");
+                assert!(contrast(t.faint, surface) >= 3.5, "faint {t:?}");
+                assert!(contrast(t.bright, surface) >= 4.5, "bright {t:?}");
+            }
+            assert!(contrast(t.on_accent, t.accent) >= 4.0, "on_accent {t:?}");
+        }
     }
 
     #[test]
@@ -474,8 +533,20 @@ mod tests {
         let mut image = RgbaImage::from_pixel(17, 17, Rgba([0, 0, 0, 255]));
         image.put_pixel(8, 8, Rgba([255, 0, 0, 255]));
         let frame = render(image).unwrap();
-        let horizontal = blur_frame(&frame, 2.0, "directional", "horizontal").unwrap();
-        let vertical = blur_frame(&frame, 2.0, "directional", "vertical").unwrap();
+        let blur = Blur {
+            amount: 2.0,
+            style: BlurStyle::Directional,
+            direction: Direction::Horizontal,
+        };
+        let horizontal = blur_frame(&frame, blur).unwrap();
+        let vertical = blur_frame(
+            &frame,
+            Blur {
+                direction: Direction::Vertical,
+                ..blur
+            },
+        )
+        .unwrap();
         let red = |image: &RenderImage, x: usize, y: usize| {
             image.as_bytes(0).unwrap()[(y * 17 + x) * 4 + 2]
         };
@@ -483,7 +554,8 @@ mod tests {
         assert_eq!(red(&horizontal, 8, 7), 0);
         assert!(red(&vertical, 8, 7) > 0);
         assert_eq!(red(&vertical, 7, 8), 0);
-        assert!(blur_frame(&frame, f32::NAN, "classic", "horizontal").is_none());
+        let amount = f32::NAN;
+        assert!(blur_frame(&frame, Blur { amount, ..blur }).is_none());
     }
 
     #[test]
@@ -495,9 +567,14 @@ mod tests {
             .unwrap();
         let thumb = thumbnail(&path).unwrap();
         assert_eq!((thumb.size(0).width.0, thumb.size(0).height.0), (108, 54));
-        let (plain, first) = load(&path, 4.0, "none", "horizontal").unwrap();
-        let (frosted, second) = load(&path, 4.0, "frosted", "horizontal").unwrap();
-        assert_eq!(first.accent, second.accent);
+        let (plain, first) = load(&path, Blur::default()).unwrap();
+        let blur = Blur {
+            amount: 4.0,
+            style: BlurStyle::Frosted,
+            ..Blur::default()
+        };
+        let (frosted, second) = load(&path, blur).unwrap();
+        assert_eq!(first, second);
         assert_ne!(plain.as_bytes(0), frosted.as_bytes(0));
         std::fs::write(&path, b"invalid image").unwrap();
         assert!(thumbnail(&path).is_none());

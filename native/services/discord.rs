@@ -11,7 +11,7 @@ use discord_rich_presence::{
 };
 
 use super::localized;
-use crate::model::Song;
+use crate::{model::Song, prefs::DiscordUnicode};
 
 const APPLICATION_ID: &str = "1553859353101213770";
 const RETRY_DELAY: Duration = Duration::from_secs(15);
@@ -71,19 +71,18 @@ impl Playback {
         duration: f64,
         title_unicode: bool,
         artist_unicode: bool,
-        unicode: &str,
+        unicode: DiscordUnicode,
     ) -> Option<Self> {
         if !(0.0..=86_400.0).contains(&duration) || !position.is_finite() || position < 0.0 {
             return None;
         }
-        let enabled = |setting| unicode == "on" || (unicode == "app" && setting);
         Some(Self {
             song_id: song.id.clone(),
             title: activity_text(
                 localized(
                     &song.title,
                     song.title_unicode.as_deref(),
-                    enabled(title_unicode),
+                    unicode.enabled(title_unicode),
                 ),
                 "Unknown title",
             ),
@@ -91,7 +90,7 @@ impl Playback {
                 localized(
                     &song.artist,
                     song.artist_unicode.as_deref(),
-                    enabled(artist_unicode),
+                    unicode.enabled(artist_unicode),
                 ),
                 "Unknown artist",
             ),
@@ -243,7 +242,7 @@ mod tests {
             online_id: Some(42),
             ..Song::default()
         };
-        let playing = Playback::new(&song, 2.0, 10.0, true, false, "app").unwrap();
+        let playing = Playback::new(&song, 2.0, 10.0, true, false, DiscordUnicode::App).unwrap();
         let json = serde_json::to_value(
             playing.activity(playing.sampled + Duration::from_secs(1), 10_000),
         )
@@ -269,7 +268,7 @@ mod tests {
     #[test]
     fn treats_ticks_as_progress_and_refreshes_on_seeks() {
         let song = Song::default();
-        let previous = Playback::new(&song, 2.0, 30.0, false, false, "off").unwrap();
+        let previous = Playback::new(&song, 2.0, 30.0, false, false, DiscordUnicode::Off).unwrap();
         let mut next = previous.clone();
         next.sampled += Duration::from_secs(1);
         next.position = 3.0;
@@ -284,12 +283,12 @@ mod tests {
             title: format!("{}😀", "a".repeat(127)),
             ..Song::default()
         };
-        let playing = Playback::new(&song, 8.0, 0.0, false, false, "on").unwrap();
+        let playing = Playback::new(&song, 8.0, 0.0, false, false, DiscordUnicode::On).unwrap();
         let json = serde_json::to_value(playing.activity(playing.sampled, 10_000)).unwrap();
         assert_eq!(json["details"], "a".repeat(127));
         assert_eq!(json["state"], "Unknown artist");
         assert_eq!(json["timestamps"], serde_json::Value::Null);
         assert_eq!(json["buttons"], serde_json::Value::Null);
-        assert!(Playback::new(&song, 0.0, f64::NAN, false, false, "off").is_none());
+        assert!(Playback::new(&song, 0.0, f64::NAN, false, false, DiscordUnicode::Off).is_none());
     }
 }

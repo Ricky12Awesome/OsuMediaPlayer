@@ -2,27 +2,30 @@ mod controls;
 #[cfg(test)]
 mod gallery;
 mod import;
-pub use import::Startup;
+mod interaction;
+mod layout;
 mod list;
 mod menus;
 mod motion;
-use motion::{Control, animate, mix};
+mod playback;
+mod scroll;
 mod settings;
 mod stage;
 mod style;
-use style::{ScrollTarget, Tracked};
 #[cfg(test)]
 mod tests;
 mod transport;
+
+pub use import::Startup;
 
 use crate::{
     Options,
     artwork::{self, Theme},
     engine::{self, Command, Engine},
-    input::{InputColors, TextInput},
+    input::TextInput,
     library,
     model::{Song, media_path},
-    prefs::{self, Preferences, SORTS},
+    prefs::{self, Preferences, Repeat, Sort},
     query::{self, Query},
     queue::Queue,
     services::Services,
@@ -30,10 +33,11 @@ use crate::{
 };
 use controls::*;
 use gpui::{prelude::*, *};
-use souvlaki::{MediaControlEvent as Media, SeekDirection};
+use motion::{Control, animate, mix};
+use scroll::ScrollTarget;
 use std::{
     cell::Cell,
-    collections::{HashSet, VecDeque},
+    collections::HashSet,
     path::PathBuf,
     rc::Rc,
     sync::{
@@ -42,6 +46,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use style::*;
 
 type Cx<'a> = Context<'a, Music>;
 type Rows = Vec<(String, usize)>;
@@ -56,7 +61,7 @@ enum Popup {
     Cache,
     Reset,
     Song(usize),
-    Picker(&'static str, usize),
+    Picker(&'static str),
     Color(usize),
 }
 
@@ -77,26 +82,17 @@ enum Drag {
 
 pub struct Music {
     focus: FocusHandle,
-    input_colors: Rc<Cell<InputColors>>,
     search: Entity<TextInput>,
-    filter: Entity<TextInput>,
-    editor: Entity<TextInput>,
-    editing: Option<(SharedString, settings::Edit)>,
-    color_draft: Option<settings::ColorDraft>,
-    settings_scroll: [ScrollHandle; 2],
+    facets: menus::Facets,
+    panel: settings::Panel,
     shortcuts_scroll: ScrollHandle,
     cache_bytes: u64,
-    transfer_notice: [Option<String>; 2],
-    filter_text: String,
-    filter_indices: Vec<usize>,
-    filter_cursor: usize,
-    filter_scroll: UniformListScrollHandle,
     scroll: UniformListScrollHandle,
     anchor: Rc<Cell<Bounds<Pixels>>>,
     popup: Option<Popup>,
     submenu: Option<menus::Submenu>,
-    settings_visualizer: bool,
-    expanded: HashSet<&'static str>,
+    /// The highlighted option of the open popup.
+    cursor: usize,
     drag: Option<Drag>,
     stage_bounds: Rc<Cell<Bounds<Pixels>>>,
     viewport: Size<Pixels>,
@@ -138,19 +134,14 @@ pub struct Music {
     video: Option<Arc<RenderImage>>,
     hero: Option<Arc<RenderImage>>,
     hero_task: Option<Task<()>>,
-    thumbs: VecDeque<(String, Option<Arc<RenderImage>>)>,
-    pending: HashSet<String>,
+    thumbs: list::Thumbs,
     palette: Theme,
     visualizer: Visualizer,
     spectrum: Vec<f32>,
     waveform: Vec<f32>,
-    debug_rows: Vec<(String, String)>,
-    timestamps: Vec<String>,
-    debug_task: Option<Task<()>>,
-    copied: Option<String>,
-    copy_timer: Option<Task<()>>,
+    debug: stage::DebugPanel,
     save_task: Option<Task<()>>,
-    view: Option<(u32, u32, bool, f32, String, String, usize)>,
+    view: Option<engine::View>,
 }
 
 impl Drop for Music {
@@ -212,27 +203,15 @@ impl Music {
         Self::install_media_shutdown(cx);
         let query = Query {
             tag_all: true,
-            sort: prefs.sort.clone(),
+            sort: prefs.sort,
             descending: prefs.descending,
             ..Default::default()
         };
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let input_colors = Rc::new(Cell::default());
-        let search = cx
-            .new(|cx| TextInput::new("Search songs or try length>=120", input_colors.clone(), cx));
-        let filter = cx.new(|cx| {
-            TextInput::new("Search…", input_colors.clone(), cx)
-                .with_text_colors(rgb(0xe9ddec).into(), rgb(0x877291).into())
-        });
-        let editor = cx.new(|cx| {
-            TextInput::new("", input_colors.clone(), cx)
-                .with_text_colors(rgb(0xeadff0).into(), rgb(0x877291).into())
-        });
-        cx.on_blur(&editor.focus_handle(cx), window, |s, _, cx| {
-            s.commit_edit(cx)
-        })
-        .detach();
+        let search = cx.new(|cx| TextInput::new("Search songs", cx));
+        let facets = menus::Facets::new(cx);
+        let panel = settings::Panel::new(window, cx);
         cx.observe(&search, |this, input, cx| {
             let text = input.read(cx).content.to_string();
             if this.query.search != text {
@@ -240,13 +219,6 @@ impl Music {
                 this.requery(true, cx);
             }
             cx.notify();
-        })
-        .detach();
-        cx.observe(&filter, |this, input, cx| {
-            if this.filter_text != input.read(cx).content.as_ref() {
-                this.filter_facets(cx);
-                cx.notify();
-            }
         })
         .detach();
         let services = if isolated {
@@ -289,26 +261,16 @@ impl Music {
         });
         let mut app = Self {
             focus,
-            input_colors,
             search,
-            filter,
-            editor,
-            editing: None,
-            color_draft: None,
-            settings_scroll: Default::default(),
+            facets,
+            panel,
             shortcuts_scroll: Default::default(),
             cache_bytes: 0,
-            transfer_notice: Default::default(),
-            filter_text: String::new(),
-            filter_indices: vec![],
-            filter_cursor: 0,
-            filter_scroll: Default::default(),
             scroll: Default::default(),
             anchor: Default::default(),
             popup: None,
             submenu: None,
-            settings_visualizer: false,
-            expanded: HashSet::from(["STYLE & GEOMETRY", "AUDIO RESPONSE"]),
+            cursor: 0,
             drag: None,
             stage_bounds: Default::default(),
             viewport: window.viewport_size(),
@@ -350,17 +312,12 @@ impl Music {
             video: None,
             hero: None,
             hero_task: None,
-            thumbs: VecDeque::new(),
-            pending: HashSet::new(),
+            thumbs: Default::default(),
             palette: Theme::default(),
             visualizer: Default::default(),
             spectrum: vec![],
             waveform: vec![],
-            debug_rows: vec![],
-            timestamps: vec![],
-            debug_task: None,
-            copied: None,
-            copy_timer: None,
+            debug: Default::default(),
             save_task: None,
             view: None,
         };
@@ -427,8 +384,25 @@ impl Music {
             }));
         }
     }
+    /// Applies a change to the preferences, then refreshes whatever depends on it.
+    fn set(&mut self, cx: &mut Cx, change: impl FnOnce(&mut Preferences)) {
+        let art = self.prefs.background_blur();
+        let (videos, debug) = (self.prefs.videos, self.prefs.debug);
+        change(&mut self.prefs);
+        if self.prefs.background_blur() != art {
+            self.reload_art(cx);
+        }
+        if self.prefs.videos != videos {
+            self.update_video(cx);
+        }
+        if self.prefs.debug != debug {
+            self.load_debug(cx);
+        }
+        self.sync_services();
+        self.changed(cx);
+    }
     fn requery(&mut self, debounce: bool, cx: &mut Cx) {
-        self.query.sort = self.prefs.sort.clone();
+        self.query.sort = self.prefs.sort;
         self.query.descending = self.prefs.descending;
         if self.query.favorites.is_some() {
             self.query.favorites = Some(self.prefs.favorites.clone());
@@ -498,235 +472,5 @@ impl Music {
             self.requery(false, cx);
         }
         self.changed(cx);
-    }
-    fn send(&self, cmd: Command) {
-        if let Some(e) = &self.engine {
-            e.send(cmd);
-        }
-    }
-    fn apply_volume(&self) {
-        self.send(Command::Volume(if self.prefs.muted {
-            0.
-        } else {
-            self.prefs.volume
-        }));
-    }
-    fn stop(&mut self, cx: &mut Cx) {
-        self.generation += 1;
-        self.send(Command::Stop);
-        self.started = false;
-        self.playing = false;
-        self.position = 0.;
-        self.clear_video(cx);
-        self.spectrum.clear();
-        self.waveform.clear();
-        self.sync_services();
-    }
-    fn clear_video(&mut self, cx: &mut Cx) {
-        if let Some(old) = self.video.take() {
-            cx.drop_image(old, None);
-        }
-    }
-    fn play(&mut self, at: usize, cx: &mut Cx) {
-        if let Some(&index) = self.order.get(at) {
-            self.queue.select(self.order.clone(), at);
-            self.start(index, 0., false, cx);
-        }
-    }
-    fn update_video(&mut self, cx: &mut Cx) {
-        self.clear_video(cx);
-        let Some(i) = self.current else { return };
-        let song = &self.songs[i];
-        let path = song
-            .video_hash
-            .as_deref()
-            .filter(|_| self.prefs.videos)
-            .and_then(|hash| media_path(&self.root, hash));
-        if self.started {
-            self.send(Command::Video {
-                path,
-                offset: song.video_offset,
-            });
-        } else if path.is_some() {
-            self.start(i, self.position, true, cx);
-        }
-    }
-
-    fn start(&mut self, index: usize, position: f64, paused: bool, cx: &mut Cx) {
-        let Some(song) = self.songs.get(index) else {
-            return;
-        };
-        let Some(audio) = media_path(&self.root, &song.audio_hash) else {
-            self.error = Some("Invalid audio hash".into());
-            return;
-        };
-        let video = song
-            .video_hash
-            .as_deref()
-            .filter(|_| self.prefs.videos)
-            .and_then(|v| media_path(&self.root, v));
-        let changed = self.current != Some(index);
-        self.error = None;
-        self.generation += 1;
-        self.current = Some(index);
-        self.position = position;
-        self.duration = song.duration;
-        self.playing = !paused;
-        self.started = true;
-        self.prefs.last = Some(song.id.clone());
-        self.send(Command::Load {
-            generation: self.generation,
-            audio,
-            video,
-            offset: song.video_offset,
-            start: position,
-            paused,
-        });
-        self.clear_video(cx);
-        if changed {
-            self.reload_art(cx);
-            self.load_debug(cx);
-            self.timestamps.clear();
-            self.visualizer = Default::default();
-        }
-        self.selected = self.order.iter().position(|i| *i == index);
-        if let Some(at) = self.selected {
-            self.scroll.scroll_to_item(at, ScrollStrategy::Center);
-        }
-        self.sync_services();
-        self.changed(cx);
-    }
-    fn toggle(&mut self, cx: &mut Cx) {
-        if !self.started || (self.duration > 0. && self.position >= self.duration) {
-            if let Some(i) = self.current {
-                self.start(i, if self.started { 0. } else { self.position }, false, cx);
-            } else {
-                self.play(0, cx);
-            }
-        } else {
-            self.playing = !self.playing;
-            self.send(Command::Pause(!self.playing));
-            self.sync_services();
-            cx.notify();
-        }
-    }
-    fn seek(&mut self, time: f64) {
-        self.position = time.clamp(0., self.duration.max(0.));
-        if self.started {
-            self.send(Command::Seek(self.position));
-        }
-        self.sync_services();
-    }
-    fn step(&mut self, back: bool, ended: bool, cx: &mut Cx) {
-        if back && self.position > 3. {
-            self.seek(0.);
-        } else if let Some(i) = self
-            .queue
-            .step(back, self.prefs.shuffle, &self.prefs.repeat, ended)
-        {
-            self.start(i, 0., false, cx);
-        } else if ended {
-            self.playing = false;
-            self.sync_services();
-        } else if back {
-            self.seek(0.);
-        }
-        cx.notify();
-    }
-    fn sync_services(&mut self) {
-        let song = self
-            .current
-            .and_then(|i| self.songs.get(i))
-            .map(AsRef::as_ref);
-        let cover = song.and_then(|s| media_path(&self.root, s.background_hash.as_deref()?));
-        if let Some(services) = &mut self.services {
-            services.update(
-                song,
-                cover.as_deref(),
-                self.position,
-                self.duration,
-                self.playing,
-                self.prefs.title_unicode,
-                self.prefs.artist_unicode,
-                self.prefs.discord,
-                &self.prefs.discord_unicode,
-            );
-        }
-        self.last_sync = Instant::now();
-    }
-    fn media(&mut self, event: Media, cx: &mut Cx) {
-        match event {
-            Media::Next => self.step(false, false, cx),
-            Media::Previous => self.step(true, false, cx),
-            Media::Toggle => self.toggle(cx),
-            Media::Play if !self.playing => self.toggle(cx),
-            Media::Pause if self.playing => self.toggle(cx),
-            Media::Stop => self.stop(cx),
-            Media::SetPosition(pos) => self.seek(pos.0.as_secs_f64()),
-            Media::SeekBy(dir, delta) => self.seek(
-                self.position
-                    + if dir == SeekDirection::Forward {
-                        delta.as_secs_f64()
-                    } else {
-                        -delta.as_secs_f64()
-                    },
-            ),
-            Media::Seek(dir) => self.seek(
-                self.position
-                    + if dir == SeekDirection::Forward {
-                        10.
-                    } else {
-                        -10.
-                    },
-            ),
-            Media::SetVolume(v) if v.is_finite() => {
-                self.prefs.volume = v.clamp(0., 1.);
-                self.prefs.muted = false;
-                self.apply_volume();
-                self.changed(cx);
-            }
-            Media::Raise => cx.activate(true),
-            Media::Quit => cx.quit(),
-            _ => {}
-        }
-        cx.notify();
-    }
-    fn update_playback(&mut self, update: engine::Update, cx: &mut Cx) {
-        if update.generation != self.generation {
-            return;
-        }
-        let state = update.state;
-        self.position = state.position;
-        if state.duration > 0. {
-            self.duration = state.duration;
-        }
-        if let Some(error) = state.error {
-            let fatal = !error.starts_with("Video ") && !error.starts_with("Audio analysis:");
-            self.error = Some(error);
-            if fatal && state.paused {
-                self.started = false;
-                self.playing = false;
-            }
-        }
-        if !self.prefs.videos || !update.visible {
-            self.clear_video(cx);
-        } else if let Some(frame) = update.frame
-            && !self
-                .video
-                .as_ref()
-                .is_some_and(|old| Arc::ptr_eq(old, &frame))
-        {
-            self.clear_video(cx);
-            self.video = Some(frame);
-        }
-        self.spectrum = update.spectrum;
-        self.waveform = update.waveform;
-        if state.ended {
-            self.step(false, true, cx);
-        }
-        if self.last_sync.elapsed() >= Duration::from_secs(1) {
-            self.sync_services();
-        }
-        cx.notify();
     }
 }
