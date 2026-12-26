@@ -231,7 +231,7 @@ fn to_hsl([r, g, b]: [f32; 3]) -> [f32; 3] {
 }
 
 fn extract_theme(sample: &RgbaImage) -> Option<Theme> {
-    // Preserve first occurrence so equal bucket scores resolve like the renderer's stable sort.
+    // Keep buckets in first-occurrence order so the stable sort below resolves equal scores.
     let mut buckets: [Bucket; 25] = std::array::from_fn(|_| Bucket::default());
     let mut occupied = Vec::with_capacity(buckets.len());
     let mut total = [0.0; 3];

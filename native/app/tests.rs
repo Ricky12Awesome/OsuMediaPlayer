@@ -227,25 +227,6 @@ fn render_fixture() -> anyhow::Result<()> {
             dimensions.1,
             image::ColorType::Rgba8,
         )?;
-        if std::env::var_os("OMP_COMPARE_REFERENCE").is_some() {
-            let reference = image::open(format!("test-results/{name}-reference.png"))?.into_rgba8();
-            assert_eq!(reference.dimensions(), dimensions);
-            let mut changed = 0;
-            let mut delta = 0u64;
-            for (a, b) in bytes.as_chunks::<4>().0.iter().zip(reference.pixels()) {
-                let rgb = [0, 1, 2].map(|i| a[i].abs_diff(b[i]));
-                if rgb.iter().any(|v| *v > 16) {
-                    changed += 1;
-                }
-                delta += rgb.into_iter().map(u64::from).sum::<u64>();
-            }
-            let pixels = f64::from(dimensions.0 * dimensions.1);
-            eprintln!(
-                "{name}: mean absolute channel error {:.2}/255, {:.2}% of pixels differ by >16",
-                delta as f64 / (pixels * 3.),
-                100. * changed as f64 / pixels
-            );
-        }
     }
     window.update(&mut cx, |s, _, cx| {
         s.prefs.caption = false;

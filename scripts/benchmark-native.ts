@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import Realm from "realm";
-import { writeStreamingFixture } from "../tests/streaming-fixture";
+import { writeBenchmarkFixture } from "./benchmark-fixture";
 
 const sizes = process.argv.slice(2).map(Number);
 if (!sizes.length) sizes.push(3000, 25000);
@@ -35,7 +35,7 @@ try {
       throw new Error("Expected a song count between 1 and 1000000.");
     const library = await mkdtemp(join(tmpdir(), "omp-benchmark-"));
     try {
-      writeStreamingFixture(library, count);
+      writeBenchmarkFixture(library, count);
       const cold: number[] = [];
       const warm: number[] = [];
       for (let round = 0; round < rounds; round++) {

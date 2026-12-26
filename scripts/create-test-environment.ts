@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import Realm from "realm";
-import { Schema } from "../src/shared/client-model";
+import { Schema } from "./client-model";
 
 type FixtureAsset = { filename: string; hash: string };
 type FixtureSong = {

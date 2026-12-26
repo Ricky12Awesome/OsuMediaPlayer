@@ -1,14 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import test, { after } from "node:test";
 import Realm from "realm";
-import { hashedFilePath, mimeForFilename, serveMedia } from "../src/main/media";
-import { loadSongListFromRealm } from "../src/main/song-list/index";
-import { VideoTranscoder } from "../src/main/video/transcoder";
+import { type BeatmapSet, Schema } from "../scripts/client-model";
+import { hashedFilePath } from "../scripts/lazer-path";
 
 type Asset = { filename: string; hash: string };
 type FixtureSong = {
@@ -78,51 +76,39 @@ test("generated Realm and hashed assets cover media containers without an osu! i
   );
   assert.equal(new Set(manifest.songs.map((song) => song.color)).size, 4);
 
-  const index = await loadSongListFromRealm(environment);
+  const realm = new Realm({
+    path: join(environment, "client.realm"),
+    schema: Schema,
+    schemaVersion: 52,
+  });
   try {
-    assert.equal(index.summary.songCount, manifest.songs.length);
-    assert.equal(index.summary.skippedCount, 0);
+    const sets = [...realm.objects<BeatmapSet>("BeatmapSet")];
+    assert.equal(sets.length, manifest.songs.length);
     const backgroundColors = new Set<string>();
     const videoColors = new Set<string>();
     const loaded = new Map(
-      index.query({ limit: 10 }).items.map((song) => [song.title, song]),
+      sets.map((set) => [set.Beatmaps[0].Metadata?.Title, set]),
     );
     for (const expected of manifest.songs) {
-      const song = loaded.get(expected.title);
-      assert.ok(song, `Missing ${expected.title}`);
-      assert.equal(song.duration, 10);
-      assert.equal(song.audioHash, expected.audio.hash);
-      assert.equal(song.backgroundHash, expected.background?.hash);
-      assert.equal(song.videoHash, expected.video?.hash);
-      assert.equal(song.videoOffset, expected.video ? 0 : undefined);
-
-      for (const asset of [
+      const set = loaded.get(expected.title);
+      assert.ok(set, `Missing ${expected.title}`);
+      assert.equal(set.Beatmaps[0].Length, 10000);
+      const assets = [
         expected.audio,
         expected.background,
         expected.video,
         expected.beatmap,
-      ]) {
-        if (!asset) continue;
+      ].filter((asset): asset is Asset => asset !== undefined);
+      assert.deepEqual(
+        new Map(set.Files.map((file) => [file.Filename, file.File?.Hash])),
+        new Map(assets.map((asset) => [asset.filename, asset.hash])),
+      );
+
+      for (const asset of assets) {
         const bytes = await readFile(hashedFilePath(environment, asset.hash));
         assert.equal(
           createHash("sha256").update(bytes).digest("hex"),
           asset.hash,
-        );
-        if (asset === expected.beatmap) continue;
-        const response = await serveMedia(
-          new Request(`omp://asset/${asset.hash}`, {
-            headers: { Range: "bytes=0-31" },
-          }),
-          index,
-        );
-        assert.equal(response.status, 206);
-        assert.equal(
-          response.headers.get("content-type"),
-          mimeForFilename(asset.filename),
-        );
-        assert.deepEqual(
-          Buffer.from(await response.arrayBuffer()),
-          bytes.subarray(0, 32),
         );
       }
 
@@ -219,64 +205,6 @@ test("generated Realm and hashed assets cover media containers without an osu! i
     assert.equal(backgroundColors.size, 3);
     assert.equal(videoColors.size, 3);
   } finally {
-    index.close();
-  }
-});
-
-test("generated MP4 plays directly while AVI and FLV encode or remux to HLS", async () => {
-  const index = await loadSongListFromRealm(environment);
-  const cache = await mkdtemp(join(tmpdir(), "osu-fixture-video-"));
-  const transcoder = new VideoTranscoder(cache, ffmpeg);
-  try {
-    for (const song of index.query({ limit: 10 }).items) {
-      if (!song.videoHash) continue;
-      const extension = index.assets
-        .get(song.videoHash)
-        ?.filename.split(".")
-        .at(-1);
-      const prepared = await transcoder.prepare(index, song.id, {
-        codec: "h264-software",
-        quality: "very-low",
-        maxFps: 0,
-        forceRemux: extension === "flv",
-        cacheLimitGb: 0,
-      });
-      assert.ok(prepared, `Could not prepare ${extension} video`);
-      if (extension === "mp4") {
-        assert.deepEqual(prepared, {
-          url: song.videoUrl,
-          streaming: false,
-        });
-        const timingChecks = JSON.parse(
-          await readFile(join(cache, "timing-checks.json"), "utf8"),
-        ) as { results: Array<[string, boolean]> };
-        assert.ok(
-          timingChecks.results.some(
-            ([hash, needsRepair]) => hash === song.videoHash && !needsRepair,
-          ),
-        );
-      } else {
-        assert.ok(extension === "avi" || extension === "flv");
-        assert.equal(prepared.streaming, true);
-        const playlist = await transcoder.serve(new Request(prepared.url));
-        assert.equal(playlist.status, 200);
-        const playlistText = await playlist.text();
-        assert.match(playlistText, /#EXTM3U/);
-        assert.match(playlistText, /#EXTINF:/);
-        const segmentUrl = playlistText
-          .split("\n")
-          .find((line) => line.startsWith("omp://"));
-        assert.ok(segmentUrl);
-        const segment = await transcoder.serve(new Request(segmentUrl));
-        assert.equal(segment.status, 200);
-        assert.ok((await segment.arrayBuffer()).byteLength > 0);
-        await transcoder.cancelEncoding();
-      }
-    }
-  } finally {
-    await transcoder.cancelEncoding();
-    transcoder.dispose();
-    index.close();
-    await rm(cache, { recursive: true, force: true });
+    realm.close();
   }
 });

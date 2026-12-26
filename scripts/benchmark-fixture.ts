@@ -1,8 +1,8 @@
 import Realm from "realm";
 import { join } from "node:path";
-import { Schema } from "../src/shared/client-model";
+import { Schema } from "./client-model";
 
-export function writeStreamingFixture(
+export function writeBenchmarkFixture(
   directory: string,
   songCount: number,
 ): void {

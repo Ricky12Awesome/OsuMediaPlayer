@@ -234,7 +234,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn activity_matches_electron_fields_and_timestamps() {
+    fn activity_includes_song_fields_and_timestamps() {
         let song = Song {
             title: "Title".into(),
             title_unicode: Some("曲".into()),

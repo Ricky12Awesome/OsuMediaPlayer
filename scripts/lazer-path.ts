@@ -2,6 +2,21 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, win32 } from "node:path";
 
+export const isAssetHash = (hash: string): boolean =>
+  /^[a-f\d]{64}$/i.test(hash);
+
+export function hashedFilePath(installPath: string, hash: string): string {
+  if (!isAssetHash(hash)) throw new Error("Invalid asset hash");
+  const lower = hash.toLowerCase();
+  return join(
+    installPath,
+    "files",
+    lower.slice(0, 1),
+    lower.slice(0, 2),
+    lower,
+  );
+}
+
 export function defaultLazerInstallPath(
   platform: string = process.platform,
   home = homedir(),

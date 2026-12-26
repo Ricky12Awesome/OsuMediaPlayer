@@ -34,7 +34,6 @@ unicode-segmentation = "1"
 async-channel = "2"
 include_dir = "0.7"
 raw-window-handle = "0.6"
-rusty-leveldb = "4"
 tempfile = "3"
 
 [dev-dependencies]

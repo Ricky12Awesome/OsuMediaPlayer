@@ -6,11 +6,26 @@ import { join } from "node:path";
 import test, { after } from "node:test";
 import Realm from "realm";
 import { addTestTracks, parseArgs } from "../scripts/add-test-tracks";
-import { hashedFilePath } from "../src/main/media";
-import { loadSongListFromRealm } from "../src/main/song-list/index";
-import { Schema } from "../src/shared/client-model";
+import { type BeatmapSet, Schema } from "../scripts/client-model";
+import { hashedFilePath } from "../scripts/lazer-path";
 
 after(() => Realm.shutdown());
+
+function songTitles(directory: string): Set<string | undefined> {
+  const realm = new Realm({
+    path: join(directory, "client.realm"),
+    schema: Schema,
+    schemaVersion: 52,
+  });
+  try {
+    const sets = [...realm.objects<BeatmapSet>("BeatmapSet")];
+    const titles = new Set(sets.map((set) => set.Beatmaps[0].Metadata?.Title));
+    assert.equal(titles.size, sets.length);
+    return titles;
+  } finally {
+    realm.close();
+  }
+}
 
 async function addSong(
   directory: string,
@@ -122,15 +137,10 @@ test("imports multiple sets selected by set and beatmap IDs or hashes", async ()
       }),
       4,
     );
-    const index = await loadSongListFromRealm(target);
-    try {
-      assert.deepEqual(
-        new Set(index.query({ limit: 10 }).items.map((song) => song.title)),
-        new Set(["Fixture Track", "Set ID", "Map ID", "Map MD5", "Set Hash"]),
-      );
-    } finally {
-      index.close();
-    }
+    assert.deepEqual(
+      songTitles(target),
+      new Set(["Fixture Track", "Set ID", "Map ID", "Map MD5", "Set Hash"]),
+    );
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -212,21 +222,14 @@ test("adds selected installed sets without changing the source or adding duplica
       Buffer.from("Alpha Track audio"),
     );
     assert.equal(await addTestTracks(source, target, { query: "alpha" }), 0);
-    const index = await loadSongListFromRealm(target);
-    try {
-      assert.deepEqual(
-        new Set(index.query({ limit: 10 }).items.map((song) => song.title)),
-        new Set(["Fixture Track", "Alpha Track"]),
-      );
-    } finally {
-      index.close();
-    }
-    const sourceIndex = await loadSongListFromRealm(source);
-    try {
-      assert.equal(sourceIndex.summary.songCount, 2);
-    } finally {
-      sourceIndex.close();
-    }
+    assert.deepEqual(
+      songTitles(target),
+      new Set(["Fixture Track", "Alpha Track"]),
+    );
+    assert.deepEqual(
+      songTitles(source),
+      new Set(["Alpha Track", "Beta Track"]),
+    );
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -242,12 +245,7 @@ test("missing source assets leave the test Realm unchanged", async () => {
     await addSong(source, "Missing Audio", 125, false);
     await addSong(target, "Fixture Track", 900001);
     await assert.rejects(addTestTracks(source, target), /ENOENT/);
-    const index = await loadSongListFromRealm(target);
-    try {
-      assert.equal(index.summary.songCount, 1);
-    } finally {
-      index.close();
-    }
+    assert.deepEqual(songTitles(target), new Set(["Fixture Track"]));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

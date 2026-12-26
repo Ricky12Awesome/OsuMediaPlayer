@@ -2,13 +2,14 @@ import { copyFile, mkdir, realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import Realm from "realm";
+import type { Beatmap, BeatmapSet } from "./client-model";
+import { Schema } from "./client-model";
 import {
   defaultLazerInstallPath,
+  hashedFilePath,
+  isAssetHash,
   resolveLazerInstallPath,
-} from "../src/main/lazer-path";
-import { hashedFilePath, isAssetHash } from "../src/main/media";
-import type { Beatmap, BeatmapSet } from "../src/shared/client-model";
-import { Schema } from "../src/shared/client-model";
+} from "./lazer-path";
 
 type Options = {
   query?: string;

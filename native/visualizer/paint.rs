@@ -56,7 +56,7 @@ pub(super) fn draw(
         angle,
     };
 
-    // Approximate the shader's distance-field halo with translucent expanded paths.
+    // Approximate a soft halo with translucent expanded paths.
     let glow = settings.glow / 100.0;
     if glow > 0.0 {
         let spread = 1.0 + glow * 14.0;

@@ -1,6 +1,6 @@
 use super::*;
 
-// Preserve the shaping engine's glyph clusters while matching the CSS letter spacing.
+// Add letter spacing while preserving the shaping engine's glyph clusters.
 #[derive(IntoElement)]
 pub(super) struct Tracked {
     pub text: SharedString,

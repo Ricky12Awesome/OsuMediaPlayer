@@ -206,7 +206,7 @@ pub fn collection_facets(songs: &[impl Borrow<Song>], names: Vec<String>) -> Vec
 }
 
 pub fn query(songs: &[impl Borrow<Song>], options: &Query) -> Vec<usize> {
-    // The renderer limits the search to 1,000 UTF-16 code units.
+    // Bound the search to 1,000 UTF-16 code units.
     let mut remaining = 1000;
     let end = options
         .search

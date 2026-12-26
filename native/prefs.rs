@@ -1,4 +1,3 @@
-mod legacy;
 use crate::{model::Song, visualizer};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -111,9 +110,6 @@ impl Preferences {
     pub fn load(path: &Path) -> Self {
         let mut p: Self = match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                legacy::migrate(path).unwrap_or_default()
-            }
             Err(_) => Self::default(),
         };
         p.volume = p.volume.clamp(0., 1.);
