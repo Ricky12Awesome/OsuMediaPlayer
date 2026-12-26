@@ -126,6 +126,8 @@ impl Theme {
     }
 }
 
+/// Decodes an image whose colors are premultiplied, so that scaling it cannot mix in the
+/// arbitrary colors that files keep under transparent pixels.
 fn decode(path: &Path) -> Option<DynamicImage> {
     const MAX_FILE: u64 = 32 * 1024 * 1024;
     let file = File::open(path).ok()?;
@@ -153,8 +155,44 @@ fn decode(path: &Path) -> Option<DynamicImage> {
     {
         return None;
     }
-    DynamicImage::from_decoder(decoder).ok()
+    let image = DynamicImage::from_decoder(decoder).ok()?;
+    if !image.color().has_alpha() {
+        return Some(image);
+    }
+    let mut image = image.into_rgba8();
+    premultiply(&mut image);
+    Some(image.into())
 }
+
+fn premultiply(pixels: &mut [u8]) {
+    for [color @ .., alpha] in pixels.as_chunks_mut::<4>().0 {
+        for channel in color {
+            *channel = ((u16::from(*channel) * u16::from(*alpha) + 127) / 255) as u8;
+        }
+    }
+}
+
+fn unpremultiply(pixels: &mut [u8]) {
+    for [color @ .., alpha] in pixels.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(*alpha).max(1);
+        for channel in color {
+            *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+        }
+    }
+}
+
+/// Undoes what `decode` did to the colors.
+fn into_rgba(image: DynamicImage) -> RgbaImage {
+    let transparent = image.color().has_alpha();
+    let mut image = image.into_rgba8();
+    if transparent {
+        unpremultiply(&mut image);
+    }
+    image
+}
+
+/// Enough for a row's artwork on a display with twice the pixel density.
+const THUMBNAIL: u32 = 96;
 
 fn render(image: RgbaImage) -> Option<Arc<RenderImage>> {
     let frame = ImageFrame::from_rgba(image, Duration::ZERO).ok()?;
@@ -191,24 +229,24 @@ pub fn backdrop() -> Arc<RenderImage> {
 }
 
 pub fn load(path: &Path, blur: Blur) -> Option<(Arc<RenderImage>, Theme)> {
-    let image = decode(path)?;
-    let sample = image
-        .resize_exact(64, 64, imageops::FilterType::Triangle)
-        .into_rgba8();
+    let mut image = decode(path)?;
+    if image.width().max(image.height()) > 1920 {
+        image = image.resize(1920, 1920, imageops::FilterType::Triangle);
+    }
+    let sample = into_rgba(image.resize_exact(64, 64, imageops::FilterType::Triangle));
     let theme = extract_theme(&sample).unwrap_or_default();
-    let image = if image.width().max(image.height()) > 1920 {
-        image.resize(1920, 1920, imageops::FilterType::Triangle)
-    } else {
-        image
-    };
-    let image = image.into_rgba8();
-    let image = apply_blur(image, blur);
-    Some((render(image)?, theme))
+    let image = render(into_rgba(image))?;
+    Some((blur_frame(&image, blur).unwrap_or(image), theme))
 }
 
+/// The middle square of the artwork, which is all that a list row shows.
 pub fn thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
-    let image = decode(path)?.thumbnail(108, 108).into_rgba8();
-    render(image)
+    let image = decode(path)?;
+    let (width, height) = (image.width(), image.height());
+    let side = width.min(height);
+    let square = image.crop_imm((width - side) / 2, (height - side) / 2, side, side);
+    let size = side.min(THUMBNAIL);
+    render(into_rgba(square.thumbnail_exact(size, size)))
 }
 
 /// Processes the first frame. Returns None when the caller can retain its original frame.
@@ -224,18 +262,8 @@ pub fn blur_frame(image: &RenderImage, blur: Blur) -> Option<Arc<RenderImage>> {
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 8_300_000 {
         return None;
     }
-    let mut pixels = image.as_bytes(0)?.to_vec();
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    let rgba = RgbaImage::from_raw(width, height, pixels)?;
-    let mut frame = apply_blur(rgba, blur);
-    for pixel in frame.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    let (width, height) = frame.dimensions();
-    let frame =
-        ImageFrame::from_bgra(width, height, frame.into_raw(), image.frame_duration(0)).ok()?;
+    let pixels = blur_pixels(image.as_bytes(0)?, width as usize, blur);
+    let frame = ImageFrame::from_bgra(width, height, pixels, image.frame_duration(0)).ok()?;
     Some(Arc::new(RenderImage::from_frames([frame])))
 }
 
@@ -246,7 +274,11 @@ struct Bucket {
 }
 
 const FALLBACK_HUE: f32 = 280.0;
+/// Anything less saturated counts as gray.
+const GRAY: f32 = 12.0;
 
+/// Hue in degrees, then saturation and lightness in percent. HSL calls a white or black with
+/// the faintest tint fully saturated, so the difference between the channels limits it here.
 fn to_hsl([r, g, b]: [f32; 3]) -> [f32; 3] {
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
@@ -262,7 +294,7 @@ fn to_hsl([r, g, b]: [f32; 3]) -> [f32; 3] {
     } else {
         (r - g) / delta + 4.0
     };
-    let saturation = delta / (1.0 - (2.0 * light - 1.0).abs());
+    let saturation = (delta / (1.0 - (2.0 * light - 1.0).abs())).min(delta * 2.5);
     [
         (hue * 60.0).rem_euclid(360.0),
         saturation * 100.0,
@@ -277,10 +309,9 @@ fn extract_theme(sample: &RgbaImage) -> Option<Theme> {
     let mut total = [0.0; 3];
     let mut count = 0;
     for pixel in sample.pixels().filter(|pixel| pixel[3] >= 96) {
-        let color = [pixel[0], pixel[1], pixel[2]]
-            .map(|value| ((f32::from(value) / 16.0).round() * 16.0).min(255.0) / 255.0);
+        let color = [pixel[0], pixel[1], pixel[2]].map(|value| f32::from(value) / 255.0);
         let [hue, saturation, _] = to_hsl(color);
-        let key = if saturation < 10.0 {
+        let key = if saturation < GRAY {
             24
         } else {
             ((hue + 7.5) % 360.0 / 15.0) as usize
@@ -329,12 +360,12 @@ fn extract_theme(sample: &RgbaImage) -> Option<Theme> {
         .or_else(|| occupied.get(1).map(|&key| &buckets[key]))
         .map_or_else(|| to_hsl(average), |bucket| to_hsl(bucket.rgb));
 
-    let hue = if saturation >= 12.0 {
+    let hue = if saturation >= GRAY {
         primary_hue
     } else {
         FALLBACK_HUE
     };
-    let secondary_hue = if secondary_saturation >= 12.0 {
+    let secondary_hue = if secondary_saturation >= GRAY {
         secondary_hue
     } else {
         (hue + 42.0) % 360.0
@@ -374,113 +405,155 @@ fn hsl(hue: f32, saturation: f32, light: f32, alpha: f32) -> Hsla {
     }
 }
 
-fn apply_blur(mut image: RgbaImage, blur: Blur) -> RgbaImage {
-    if !blur.enabled() {
-        return image;
+/// Blurs BGRA pixels.
+fn blur_pixels(source: &[u8], width: usize, blur: Blur) -> Vec<u8> {
+    let mut image = source.to_vec();
+    // Averaging needs premultiplied colors, but most artwork and every video is opaque.
+    let opaque = image.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255);
+    if !opaque {
+        premultiply(&mut image);
     }
-    let Blur {
-        amount,
-        style,
-        direction,
-    } = blur;
-    let (width, height) = image.dimensions();
-    let original = (style == BlurStyle::Focus).then(|| image.clone());
-    for pixel in image.pixels_mut() {
-        let alpha = u16::from(pixel[3]);
-        for channel in &mut pixel.0[..3] {
-            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
-        }
-    }
+    let original = (blur.style == BlurStyle::Focus).then(|| image.clone());
 
     // Three box passes approximate a Gaussian with constant work per pixel.
-    let sigma = amount.min(24.0);
+    let sigma = blur.amount.min(24.0);
     let lower = ((4.0 * sigma * sigma + 1.0).sqrt().floor() as usize - 1) / 2;
     let upper_passes = ((3.0 * sigma * sigma - 3.0 * (lower * (lower + 1)) as f32)
         / (2 * (lower + 1)) as f32)
         .round() as usize;
-    let mut scratch = RgbaImage::new(width, height);
+    let along = |direction| blur.style != BlurStyle::Directional || blur.direction == direction;
+    let mut scratch = vec![0; image.len()];
     for pass in 0..3 {
         let radius = lower + usize::from(pass < upper_passes);
         if radius == 0 {
             continue;
         }
-        for horizontal in [true, false] {
-            if style != BlurStyle::Directional || horizontal == (direction == Direction::Horizontal)
-            {
-                box_pass(&image, &mut scratch, radius, horizontal);
-                std::mem::swap(&mut image, &mut scratch);
-            }
+        if along(Direction::Horizontal) {
+            blur_rows(&image, &mut scratch, width, radius);
+            std::mem::swap(&mut image, &mut scratch);
+        }
+        if along(Direction::Vertical) {
+            blur_columns(&image, &mut scratch, width, radius);
+            std::mem::swap(&mut image, &mut scratch);
         }
     }
-    for (x, y, pixel) in image.enumerate_pixels_mut() {
-        let alpha = u32::from(pixel[3]);
-        if let Some(alpha) = std::num::NonZeroU32::new(alpha) {
-            for channel in &mut pixel.0[..3] {
-                *channel = ((u32::from(*channel) * 255 + alpha.get() / 2) / alpha).min(255) as u8;
+
+    if let Some(original) = original {
+        restore_center(&mut image, &original, width);
+    }
+    if !opaque {
+        unpremultiply(&mut image);
+    }
+    if blur.style == BlurStyle::Frosted {
+        in_bands(&mut image, width, |_, band| {
+            for [color @ .., _] in band.as_chunks_mut::<4>().0 {
+                let [b, g, r] = color.map(f32::from);
+                let luma = 0.213 * r + 0.715 * g + 0.072 * b;
+                for (channel, tint) in color.iter_mut().zip([30.0, 24.0, 18.0]) {
+                    let saturated = luma + (f32::from(*channel) - luma) * 0.86;
+                    *channel = ((saturated * 0.96 + 5.1) * 0.94 + tint * 0.06 + 0.5) as u8;
+                }
             }
-        }
-        if style == BlurStyle::Frosted {
-            let [r, g, b, _] = pixel.0.map(f32::from);
-            let luma = 0.213 * r + 0.715 * g + 0.072 * b;
-            for (channel, tint) in pixel.0[..3].iter_mut().zip([18.0, 24.0, 30.0]) {
-                let saturated = luma + (f32::from(*channel) - luma) * 0.86;
-                *channel = ((saturated * 0.96 + 5.1) * 0.94 + tint * 0.06).round() as u8;
-            }
-        }
-        if let Some(original) = &original {
-            let dx = (x as f32 + 0.5) * 2.0 / width as f32 - 1.0;
-            let dy = (y as f32 + 0.5) * 2.0 / height as f32 - 1.0;
-            let mix = ((dx.hypot(dy) / 2.0_f32.sqrt() - 0.12) / 0.73).clamp(0.0, 1.0);
-            let source = original.get_pixel(x, y);
-            let original_weight = f32::from(source[3]) * (1.0 - mix);
-            let blur_weight = alpha as f32 * mix;
-            let combined_alpha = original_weight + blur_weight;
-            for channel in 0..3 {
-                pixel[channel] = if combined_alpha > 0.0 {
-                    ((f32::from(source[channel]) * original_weight
-                        + f32::from(pixel[channel]) * blur_weight)
-                        / combined_alpha)
-                        .round() as u8
-                } else {
-                    0
-                };
-            }
-            pixel[3] = combined_alpha.round() as u8;
-        }
+        });
     }
     image
 }
 
-fn box_pass(source: &RgbaImage, dest: &mut RgbaImage, radius: usize, horizontal: bool) {
-    let (width, height) = (source.width() as usize, source.height() as usize);
-    let (length, lines, stride, line_stride) = if horizontal {
-        (width, height, 4, width * 4)
-    } else {
-        (height, width, width * 4, 4)
-    };
+/// Splits the rows between a few threads, because a blurred video needs every frame in time.
+/// `work` gets its first row's number.
+fn in_bands(pixels: &mut [u8], width: usize, work: impl Fn(usize, &mut [u8]) + Sync) {
+    const THREADS: usize = 4;
+    let rows = (pixels.len() / 4 / width).div_ceil(THREADS);
+    std::thread::scope(|scope| {
+        for (index, band) in pixels.chunks_mut(rows * width * 4).enumerate() {
+            let work = &work;
+            scope.spawn(move || work(index * rows, band));
+        }
+    });
+    // A scope waits by parking, which can use up a wakeup meant for the calling thread.
+    std::thread::current().unpark();
+}
+
+/// Mixes the sharp image back in, all of it in the middle and none towards the corners.
+fn restore_center(image: &mut [u8], original: &[u8], width: usize) {
+    let height = image.len() / 4 / width;
+    in_bands(image, width, |first, band| {
+        for (index, pixel) in band.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (index % width, first + index / width);
+            let dx = (x as f32 + 0.5) * 2.0 / width as f32 - 1.0;
+            let dy = (y as f32 + 0.5) * 2.0 / height as f32 - 1.0;
+            let distance = ((dx * dx + dy * dy) / 2.0).sqrt();
+            let blurred = ((distance - 0.12) / 0.73).clamp(0.0, 1.0);
+            let sharp = &original[(y * width + x) * 4..][..4];
+            for (channel, &sharp) in pixel.iter_mut().zip(sharp) {
+                let sharp = f32::from(sharp);
+                *channel = (sharp + (f32::from(*channel) - sharp) * blurred + 0.5) as u8;
+            }
+        }
+    });
+}
+
+/// Divides window sums by a constant. A fixed-point product is far cheaper than a division.
+fn average(radius: usize) -> impl Fn(u32) -> u8 {
     let divisor = (radius * 2 + 1) as u32;
-    let source = source.as_raw();
-    let dest: &mut [u8] = dest.as_mut();
-    for line in 0..lines {
-        let start = line * line_stride;
-        let mut sums = [0; 4];
+    let scale = ((1 << 24) + divisor / 2) / divisor;
+    move |sum| ((sum * scale + (1 << 23)) >> 24) as u8
+}
+
+/// Averages each pixel with its neighbors in the row. Edge pixels repeat outwards.
+fn blur_rows(source: &[u8], dest: &mut [u8], width: usize, radius: usize) {
+    let average = average(radius);
+    in_bands(dest, width, |first, band| {
+        let rows = source[first * width * 4..].chunks_exact(width * 4);
+        for (source, dest) in rows.zip(band.chunks_exact_mut(width * 4)) {
+            let source = source.as_chunks::<4>().0;
+            let mut sums = [0; 4];
+            for offset in 0..=2 * radius {
+                let pixel = source[offset.saturating_sub(radius).min(width - 1)];
+                for channel in 0..4 {
+                    sums[channel] += u32::from(pixel[channel]);
+                }
+            }
+            for (x, dest) in dest.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let add = source[(x + radius + 1).min(width - 1)];
+                let remove = source[x.saturating_sub(radius)];
+                for channel in 0..4 {
+                    dest[channel] = average(sums[channel]);
+                    sums[channel] += u32::from(add[channel]);
+                    sums[channel] -= u32::from(remove[channel]);
+                }
+            }
+        }
+    });
+}
+
+/// Averages each pixel with its neighbors in the column. It keeps one sum per column and walks
+/// row by row, because stepping down single columns misses the CPU cache on every pixel.
+fn blur_columns(source: &[u8], dest: &mut [u8], width: usize, radius: usize) {
+    let average = average(radius);
+    let last = source.len() / 4 / width - 1;
+    let row = |y: usize| &source[y.min(last) * width * 4..][..width * 4];
+    in_bands(dest, width, |first, band| {
+        let mut sums = vec![0; width * 4];
         for offset in 0..=2 * radius {
-            let index = start + offset.saturating_sub(radius).min(length - 1) * stride;
-            for channel in 0..4 {
-                sums[channel] += u32::from(source[index + channel]);
+            for (sum, &value) in sums
+                .iter_mut()
+                .zip(row((first + offset).saturating_sub(radius)))
+            {
+                *sum += u32::from(value);
             }
         }
-        for position in 0..length {
-            let out = start + position * stride;
-            let remove = start + position.saturating_sub(radius) * stride;
-            let add = start + (position + radius + 1).min(length - 1) * stride;
-            for channel in 0..4 {
-                dest[out + channel] = ((sums[channel] + divisor / 2) / divisor) as u8;
-                sums[channel] += u32::from(source[add + channel]);
-                sums[channel] -= u32::from(source[remove + channel]);
+        for (index, dest) in band.chunks_exact_mut(width * 4).enumerate() {
+            let y = first + index;
+            let changes = row(y + radius + 1)
+                .iter()
+                .zip(row(y.saturating_sub(radius)));
+            for ((dest, sum), (&add, &remove)) in dest.iter_mut().zip(&mut sums).zip(changes) {
+                *dest = average(*sum);
+                *sum = *sum + u32::from(add) - u32::from(remove);
             }
         }
-    }
+    });
 }
 
 #[cfg(test)]
@@ -500,6 +573,45 @@ mod tests {
         let theme = extract_theme(&sample).unwrap();
         assert_eq!(theme.accent, hsl(0.0, 88.0, 68.0, 1.0));
         assert!(extract_theme(&RgbaImage::new(64, 64)).is_none());
+    }
+
+    #[test]
+    fn faintly_tinted_whites_and_blacks_count_as_gray() {
+        let accent = |pixel: fn(u32) -> [u8; 3]| {
+            let sample = RgbaImage::from_fn(64, 64, |x, _| {
+                let [r, g, b] = pixel(x);
+                Rgba([r, g, b, 255])
+            });
+            extract_theme(&sample).unwrap().accent
+        };
+        // Compression leaves noise like this on a black and white cover.
+        let gray = accent(|x| if x < 32 { [255; 3] } else { [0; 3] });
+        let noisy = accent(|x| if x < 32 { [247, 251, 247] } else { [3, 8, 3] });
+        assert_eq!(gray.h, hsl(FALLBACK_HUE, 0.0, 0.0, 1.0).h);
+        assert_eq!(noisy.h, gray.h);
+        // A small splash of real color still wins.
+        let splash = accent(|x| if x < 60 { [250; 3] } else { [210, 30, 40] });
+        assert!(splash.h < 0.02 || splash.h > 0.95, "{splash:?}");
+    }
+
+    #[test]
+    fn colors_hidden_under_transparent_pixels_stay_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lines");
+        RgbaImage::from_fn(300, 300, |x, _| {
+            if x % 10 == 0 {
+                Rgba([255, 255, 255, 255])
+            } else {
+                Rgba([0, 255, 0, 0])
+            }
+        })
+        .save_with_format(&path, ImageFormat::Png)
+        .unwrap();
+        let thumb = thumbnail(&path).unwrap();
+        for [b, g, r, alpha] in thumb.as_bytes(0).unwrap().as_chunks::<4>().0 {
+            assert!(*alpha == 0 || (b == g && r == g), "{b} {g} {r} {alpha}");
+        }
+        assert!(load(&path, Blur::default()).is_some());
     }
 
     #[test]
@@ -559,6 +671,98 @@ mod tests {
     }
 
     #[test]
+    fn blur_matches_a_plain_average_up_to_the_edges() {
+        // Too few rows to share evenly between the threads.
+        let (width, height, radius) = (7_usize, 11_usize, 3_i32);
+        let source: Vec<u8> = (0..width * height * 4)
+            .map(|i| (i * 7919 % 256) as u8)
+            .collect();
+        let expected = |dx: i32, dy: i32| -> Vec<u8> {
+            (0..source.len())
+                .map(|i| {
+                    let (x, y) = ((i / 4 % width) as i32, (i / 4 / width) as i32);
+                    let sum: u32 = (-radius..=radius)
+                        .map(|offset| {
+                            let x = (x + offset * dx).clamp(0, width as i32 - 1) as usize;
+                            let y = (y + offset * dy).clamp(0, height as i32 - 1) as usize;
+                            u32::from(source[(y * width + x) * 4 + i % 4])
+                        })
+                        .sum();
+                    ((sum + radius as u32) / (2 * radius as u32 + 1)) as u8
+                })
+                .collect()
+        };
+        let mut dest = vec![0; source.len()];
+        blur_rows(&source, &mut dest, width, radius as usize);
+        assert_eq!(dest, expected(1, 0));
+        blur_columns(&source, &mut dest, width, radius as usize);
+        assert_eq!(dest, expected(0, 1));
+    }
+
+    #[test]
+    fn every_blur_keeps_flat_colors_and_survives_tiny_images() {
+        for &(style, _) in BlurStyle::ALL {
+            for (width, height) in [(1, 1), (1, 9), (9, 1), (40, 30)] {
+                let blur = Blur {
+                    amount: 24.0,
+                    style,
+                    ..Blur::default()
+                };
+                let flat = RgbaImage::from_pixel(width, height, Rgba([200, 100, 0, 255]));
+                let Some(blurred) = blur_frame(&render(flat).unwrap(), blur) else {
+                    assert_eq!(style, BlurStyle::None);
+                    continue;
+                };
+                let pixels = blurred.as_bytes(0).unwrap().as_chunks::<4>().0;
+                assert_eq!(pixels.len(), (width * height) as usize);
+                if style != BlurStyle::Frosted {
+                    assert!(pixels.iter().all(|&pixel| pixel == [0, 100, 200, 255]));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blurring_does_not_swallow_a_wakeup() {
+        // The video worker parks after each frame and is unparked for the next one or to stop.
+        let image = render(RgbaImage::from_pixel(640, 640, Rgba([9, 9, 9, 255]))).unwrap();
+        let blur = Blur {
+            amount: 24.0,
+            style: BlurStyle::Classic,
+            ..Blur::default()
+        };
+        std::thread::current().unpark();
+        blur_frame(&image, blur).unwrap();
+        let start = std::time::Instant::now();
+        std::thread::park_timeout(Duration::from_secs(2));
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn broken_and_oversized_images_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cover");
+        let save = |width, height| {
+            RgbaImage::from_pixel(width, height, Rgba([9, 9, 200, 255]))
+                .save_with_format(&path, ImageFormat::Png)
+                .unwrap();
+        };
+        save(8193, 1);
+        assert!(load(&path, Blur::default()).is_none());
+        save(8192, 1);
+        let (image, _) = load(&path, Blur::default()).unwrap();
+        assert_eq!((image.size(0).width.0, image.size(0).height.0), (1920, 1));
+        assert!(thumbnail(&path).is_some());
+        save(300, 300);
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(load(&path, Blur::default()).is_none());
+        std::fs::write(&path, []).unwrap();
+        assert!(thumbnail(&path).is_none());
+        assert!(thumbnail(dir.path()).is_none());
+    }
+
+    #[test]
     fn extensionless_artwork_loads_with_a_bounded_thumbnail_and_unfiltered_palette() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hashed");
@@ -566,7 +770,7 @@ mod tests {
             .save_with_format(&path, ImageFormat::Png)
             .unwrap();
         let thumb = thumbnail(&path).unwrap();
-        assert_eq!((thumb.size(0).width.0, thumb.size(0).height.0), (108, 54));
+        assert_eq!((thumb.size(0).width.0, thumb.size(0).height.0), (96, 96));
         let (plain, first) = load(&path, Blur::default()).unwrap();
         let blur = Blur {
             amount: 4.0,
