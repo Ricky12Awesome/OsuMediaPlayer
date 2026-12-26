@@ -1,4 +1,6 @@
 mod controls;
+#[cfg(test)]
+mod gallery;
 mod import;
 pub use import::Startup;
 mod list;

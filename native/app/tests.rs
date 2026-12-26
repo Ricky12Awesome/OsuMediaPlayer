@@ -1,7 +1,32 @@
 use super::menus::Submenu;
 use super::{Music, Options, Popup};
 use gpui::{HeadlessAppContext, point, prelude::*, px, size};
-use std::sync::Arc;
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
+
+thread_local! {
+    static PLACED: RefCell<HashMap<gpui::ElementId, gpui::Bounds<gpui::Pixels>>> =
+        RefCell::default();
+}
+
+pub(super) fn locate(id: gpui::ElementId) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, _, _| {
+            PLACED.with_borrow_mut(|placed| placed.insert(id, bounds));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+}
+
+/// Where the control with this id was last drawn.
+pub(super) fn placed(id: impl Into<gpui::ElementId>) -> gpui::Bounds<gpui::Pixels> {
+    let id = id.into();
+    PLACED
+        .with_borrow(|placed| placed.get(&id).copied())
+        .unwrap_or_else(|| panic!("{id:?} is not on screen"))
+}
 
 #[test]
 fn losing_focus_does_not_limit_playback_frames() {
@@ -284,8 +309,9 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, WindowHandle,
 };
 
-fn draw(cx: &mut Headless, win: WindowHandle<Music>) {
+pub(super) fn draw(cx: &mut Headless, win: WindowHandle<Music>) {
     cx.run_until_parked();
+    PLACED.with_borrow_mut(HashMap::clear);
     cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
         .unwrap();
 }
@@ -296,7 +322,7 @@ fn dispatch(cx: &mut Headless, win: WindowHandle<Music>, event: impl InputEvent)
     .unwrap();
     draw(cx, win);
 }
-fn move_mouse(cx: &mut Headless, win: WindowHandle<Music>, x: f32, y: f32) {
+pub(super) fn move_mouse(cx: &mut Headless, win: WindowHandle<Music>, x: f32, y: f32) {
     dispatch(
         cx,
         win,
@@ -306,7 +332,13 @@ fn move_mouse(cx: &mut Headless, win: WindowHandle<Music>, x: f32, y: f32) {
         },
     );
 }
-fn click(cx: &mut Headless, win: WindowHandle<Music>, x: f32, y: f32, button: MouseButton) {
+pub(super) fn click(
+    cx: &mut Headless,
+    win: WindowHandle<Music>,
+    x: f32,
+    y: f32,
+    button: MouseButton,
+) {
     let position = point(px(x), px(y));
     move_mouse(cx, win, x, y);
     dispatch(
@@ -845,7 +877,7 @@ fn check_transport_alignment(cx: &mut Headless, win: WindowHandle<Music>) -> any
     Ok(())
 }
 
-fn wait_for_library(cx: &mut Headless, win: WindowHandle<Music>) {
+pub(super) fn wait_for_library(cx: &mut Headless, win: WindowHandle<Music>) {
     let start = std::time::Instant::now();
     while win.update(cx, |s, _, _| s.loading).unwrap() {
         assert!(start.elapsed().as_secs() < 10, "Import took too long");

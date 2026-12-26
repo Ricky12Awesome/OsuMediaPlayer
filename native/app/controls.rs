@@ -86,13 +86,22 @@ pub(super) fn hint(
     move |_, cx| cx.new(|_| Hint(text.clone())).into()
 }
 
+// Tests find a control by its id, so moving it can't send their clicks elsewhere.
+pub(super) fn located(d: Stateful<Div>) -> Stateful<Div> {
+    #[cfg(test)]
+    let d = {
+        let id = Element::id(&d).expect("a located control has an id");
+        d.child(tests::locate(id))
+    };
+    d
+}
+
 pub(super) fn button(
     id: impl Into<ElementId>,
     cx: &Cx,
     action: impl Fn(&mut Music, &mut Window, &mut Cx) + 'static,
 ) -> Stateful<Div> {
-    row()
-        .id(id)
+    located(row().id(id))
         .role(Role::Button)
         .justify_center()
         .cursor_pointer()
