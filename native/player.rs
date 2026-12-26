@@ -5,7 +5,7 @@ mod video;
 
 use analysis::Analysis;
 use anyhow::Result;
-use ffi::{Api, Mpv, PlaybackEvent, flag, number};
+use ffi::{Mpv, PlaybackEvent, flag, number};
 use gpui::RenderImage;
 use std::{
     path::{Path, PathBuf},
@@ -24,7 +24,6 @@ pub struct Snapshot {
 }
 
 pub struct Player {
-    api: Arc<Api>,
     muted: bool,
     // Release the visualizer's temporary audio before any device shutdown can stall.
     analysis: Option<Analysis>,
@@ -32,8 +31,6 @@ pub struct Player {
     video: Option<Video>,
     analysis_source: Option<PathBuf>,
     volume: f64,
-    speed: f64,
-    preserve_pitch: bool,
     position: f64,
     duration: f64,
     paused: bool,
@@ -45,16 +42,15 @@ pub struct Player {
 
 impl Player {
     pub fn new(muted: bool) -> Result<Self> {
+        // Report a missing library now instead of with the first song.
+        ffi::Api::load()?;
         Ok(Self {
-            api: Api::load()?,
             muted,
             analysis: None,
             audio: None,
             video: None,
             analysis_source: None,
             volume: 1.0,
-            speed: 1.0,
-            preserve_pitch: true,
             position: 0.0,
             duration: 0.0,
             paused: true,
@@ -66,18 +62,7 @@ impl Player {
     }
 
     /// A positive video offset delays video relative to audio.
-    #[cfg(test)]
     pub fn load(
-        &mut self,
-        audio: &Path,
-        video: Option<&Path>,
-        offset: f64,
-        start: f64,
-    ) -> Result<()> {
-        self.load_paused(audio, video, offset, start, false)
-    }
-
-    pub fn load_paused(
         &mut self,
         audio: &Path,
         video: Option<&Path>,
@@ -97,10 +82,8 @@ impl Player {
         if self.muted {
             options.extend([(c"ao", c"null"), (c"ao-null-buffer", c"0.025")]);
         }
-        let mpv = Mpv::new(self.api.clone(), &options)?;
+        let mpv = Mpv::new(&options)?;
         mpv.set(c"volume", &number(self.volume * 100.0))?;
-        mpv.set(c"speed", &number(self.speed))?;
-        mpv.set(c"audio-pitch-correction", flag(self.preserve_pitch))?;
         mpv.load(audio, start)?;
         mpv.set(c"pause", flag(paused))?;
         self.audio = Some(mpv);
@@ -117,7 +100,7 @@ impl Player {
                 self.error = Some("Video setup: invalid offset".into());
                 return None;
             }
-            match Video::new(self.api.clone(), path, offset, self.position, self.speed) {
+            match Video::new(path, offset, self.position) {
                 Ok(video) => Some(video),
                 Err(error) => {
                     self.error = Some(format!("Video setup: {error:#}"));
@@ -149,27 +132,6 @@ impl Player {
         self.volume = volume.clamp(0.0, 1.0);
         if let Some(audio) = &self.audio
             && let Err(error) = audio.set(c"volume", &number(self.volume * 100.0))
-        {
-            self.error = Some(error.to_string());
-        }
-    }
-
-    #[cfg(test)]
-    pub fn set_speed(&mut self, rate: f64, preserve_pitch: bool) {
-        if !rate.is_finite() || rate <= 0.0 {
-            return;
-        }
-        self.speed = rate.clamp(0.01, 100.0);
-        self.preserve_pitch = preserve_pitch;
-        if let Some(audio) = &self.audio
-            && let Err(error) = audio
-                .set(c"audio-pitch-correction", flag(preserve_pitch))
-                .and_then(|()| audio.set(c"speed", &number(self.speed)))
-        {
-            self.error = Some(error.to_string());
-        }
-        if let Some(video) = &self.video
-            && let Err(error) = video.set_speed(self.speed)
         {
             self.error = Some(error.to_string());
         }
@@ -272,15 +234,6 @@ impl Player {
         self.video.as_ref().is_some_and(Video::visible)
     }
 
-    #[cfg(test)]
-    pub fn frame(&mut self, width: u32, height: u32) -> Option<Arc<RenderImage>> {
-        self.video_frame(&Arc::new(VideoView {
-            width,
-            height,
-            ..Default::default()
-        }))
-    }
-
     pub fn video_frame(&mut self, view: &Arc<VideoView>) -> Option<Arc<RenderImage>> {
         match self.video.as_mut()?.frame(view) {
             Ok(frame) => frame,
@@ -292,20 +245,8 @@ impl Player {
         }
     }
 
-    /// Returns linear FFT bins from 0 Hz to just below 22.05 kHz, scaled to 0–1.
-    #[cfg(test)]
-    pub fn spectrum(&mut self) -> Vec<f32> {
-        self.update_analysis(2048)
-            .map_or_else(Vec::new, Analysis::spectrum)
-    }
-
-    /// Returns 2048 mono PCM samples around the playhead, scaled to -1–1.
-    #[cfg(test)]
-    pub fn waveform(&mut self) -> Vec<f32> {
-        self.update_analysis(2048)
-            .map_or_else(Vec::new, |analysis| analysis.waveform())
-    }
-
+    /// Returns linear FFT bins from 0 Hz to just below 22.05 kHz, scaled to 0–1, and the
+    /// `size` mono PCM samples around the playhead they come from, scaled to -1–1.
     pub fn signals(&mut self, size: usize) -> (Vec<f32>, Vec<f32>) {
         self.update_analysis(size)
             .map_or_else(Default::default, |analysis| {
@@ -323,7 +264,7 @@ impl Player {
         }
         if self.analysis.as_ref().is_none_or(|a| a.size() != size) {
             self.analysis = None;
-            match Analysis::new(self.api.clone(), self.analysis_source.as_deref()?, size) {
+            match Analysis::new(self.analysis_source.as_deref()?, size) {
                 Ok(analysis) => self.analysis = Some(analysis),
                 Err(error) => {
                     self.analysis_source = None;

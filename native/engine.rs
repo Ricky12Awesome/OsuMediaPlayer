@@ -221,7 +221,7 @@ fn run(
                         paused,
                     }) => {
                         generation = next;
-                        let result = player.load_paused(
+                        let result = player.load(
                             &audio,
                             video.as_deref(),
                             offset,

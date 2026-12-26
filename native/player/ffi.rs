@@ -7,8 +7,25 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+// From libmpv's client.h and render.h, without their MPV_ prefix.
+const FORMAT_FLAG: c_int = 3;
+const FORMAT_DOUBLE: c_int = 5;
+const EVENT_NONE: c_int = 0;
+const EVENT_SHUTDOWN: c_int = 1;
+const EVENT_END_FILE: c_int = 7;
+const EVENT_FILE_LOADED: c_int = 8;
+const END_FILE_REASON_EOF: c_int = 0;
+const END_FILE_REASON_ERROR: c_int = 4;
+const RENDER_PARAM_API_TYPE: c_int = 1;
+const RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
+const RENDER_PARAM_SW_SIZE: c_int = 17;
+const RENDER_PARAM_SW_FORMAT: c_int = 18;
+const RENDER_PARAM_SW_STRIDE: c_int = 19;
+const RENDER_PARAM_SW_POINTER: c_int = 20;
+const RENDER_UPDATE_FRAME: u64 = 1;
+
 #[repr(C)]
-pub(super) struct Event {
+struct Event {
     id: c_int,
     error: c_int,
     userdata: u64,
@@ -22,18 +39,18 @@ struct EndFile {
 }
 
 #[repr(C)]
-pub(super) struct RenderParam(pub c_int, pub *mut c_void);
+struct RenderParam(c_int, *mut c_void);
 
 impl RenderParam {
-    pub fn value<T>(kind: c_int, value: &mut T) -> Self {
+    fn value<T>(kind: c_int, value: &mut T) -> Self {
         Self(kind, ptr::from_mut(value).cast())
     }
 
-    pub fn string(kind: c_int, value: &CStr) -> Self {
+    fn string(kind: c_int, value: &CStr) -> Self {
         Self(kind, value.as_ptr().cast_mut().cast())
     }
 
-    pub const END: Self = Self(0, ptr::null_mut());
+    const END: Self = Self(0, ptr::null_mut());
 }
 
 type WakeCallback = Option<unsafe extern "C" fn(*mut c_void)>;
@@ -168,7 +185,9 @@ pub(super) struct Mpv {
 }
 
 impl Mpv {
-    pub fn new(api: Arc<Api>, options: &[(&CStr, &CStr)]) -> Result<Self> {
+    /// Wakes the calling thread whenever libmpv has events for it.
+    pub fn new(options: &[(&CStr, &CStr)]) -> Result<Self> {
+        let api = Api::load()?;
         let handle = NonNull::new(unsafe { (api.create)() }).context("mpv_create failed")?;
         let mpv = Self { api, handle };
         let defaults = [
@@ -222,7 +241,7 @@ impl Mpv {
             (self.api.get_property)(
                 self.handle.as_ptr(),
                 name.as_ptr(),
-                5,
+                FORMAT_DOUBLE,
                 ptr::from_mut(&mut value).cast(),
             )
         };
@@ -247,8 +266,8 @@ impl Mpv {
             let event =
                 unsafe { &*(self.api.wait_event)(self.handle.as_ptr(), remaining.as_secs_f64()) };
             match event.id {
-                8 => return true,
-                0 | 1 | 7 => return false,
+                EVENT_FILE_LOADED => return true,
+                EVENT_NONE | EVENT_SHUTDOWN | EVENT_END_FILE => return false,
                 _ => {}
             }
         }
@@ -261,7 +280,7 @@ impl Mpv {
             (self.api.get_property)(
                 self.handle.as_ptr(),
                 name.as_ptr(),
-                3,
+                FORMAT_FLAG,
                 ptr::from_mut(&mut value).cast(),
             )
         };
@@ -296,17 +315,19 @@ impl Mpv {
         loop {
             let event = unsafe { &*(self.api.wait_event)(self.handle.as_ptr(), 0.0) };
             match event.id {
-                0 => break,
-                1 => events.push(PlaybackEvent::Error("mpv shut down".into())),
-                7 if !event.data.is_null() => {
+                EVENT_NONE => break,
+                EVENT_SHUTDOWN => events.push(PlaybackEvent::Error("mpv shut down".into())),
+                EVENT_END_FILE if !event.data.is_null() => {
                     let end = unsafe { &*event.data.cast::<EndFile>() };
                     match end.reason {
-                        0 => events.push(PlaybackEvent::Eof),
-                        4 => events.push(PlaybackEvent::Error(self.api.error(end.error))),
+                        END_FILE_REASON_EOF => events.push(PlaybackEvent::Eof),
+                        END_FILE_REASON_ERROR => {
+                            events.push(PlaybackEvent::Error(self.api.error(end.error)));
+                        }
                         _ => {}
                     }
                 }
-                8 => events.push(PlaybackEvent::Loaded),
+                EVENT_FILE_LOADED => events.push(PlaybackEvent::Loaded),
                 _ => {}
             }
         }
@@ -315,7 +336,10 @@ impl Mpv {
 
     pub fn render_context(&self) -> Result<RenderContext> {
         let mut context = ptr::null_mut();
-        let mut params = [RenderParam::string(1, c"sw"), RenderParam::END];
+        let mut params = [
+            RenderParam::string(RENDER_PARAM_API_TYPE, c"sw"),
+            RenderParam::END,
+        ];
         self.api.check(unsafe {
             (self.api.render_context_create)(
                 &mut context,
@@ -367,10 +391,34 @@ impl RenderContext {
     }
 
     pub fn updated(&self) -> bool {
-        unsafe { (self.api.render_context_update)(self.handle.as_ptr()) & 1 != 0 }
+        unsafe { (self.api.render_context_update)(self.handle.as_ptr()) & RENDER_UPDATE_FRAME != 0 }
     }
 
-    pub fn render(&self, params: &mut [RenderParam]) -> Result<()> {
+    /// Draws the current frame as rows of BGR0 pixels, `stride` bytes apart. The fourth
+    /// byte of each pixel is undefined. libmpv is fastest when the buffer and the stride are
+    /// aligned to 64 bytes.
+    pub fn render(
+        &self,
+        width: u32,
+        height: u32,
+        mut stride: usize,
+        pixels: &mut [u8],
+    ) -> Result<()> {
+        anyhow::ensure!(
+            stride >= width as usize * 4 && pixels.len() >= stride * height as usize,
+            "video buffer is too small"
+        );
+        let mut size = [c_int::try_from(width)?, c_int::try_from(height)?];
+        // The audio clock paces the video, so never wait for a frame's display time.
+        let mut block: c_int = 0;
+        let mut params = [
+            RenderParam::value(RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &mut block),
+            RenderParam::value(RENDER_PARAM_SW_SIZE, &mut size),
+            RenderParam::string(RENDER_PARAM_SW_FORMAT, c"bgr0"),
+            RenderParam::value(RENDER_PARAM_SW_STRIDE, &mut stride),
+            RenderParam(RENDER_PARAM_SW_POINTER, pixels.as_mut_ptr().cast()),
+            RenderParam::END,
+        ];
         self.api.check(unsafe {
             (self.api.render_context_render)(self.handle.as_ptr(), params.as_mut_ptr())
         })

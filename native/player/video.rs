@@ -1,4 +1,4 @@
-use super::ffi::{Api, Mpv, PlaybackEvent, RenderContext, RenderParam, flag, number};
+use super::ffi::{Mpv, PlaybackEvent, RenderContext, flag};
 use anyhow::Result;
 use gpui::{ImageFrame, RenderImage};
 use std::{
@@ -42,21 +42,17 @@ pub(super) struct Video {
 }
 
 impl Video {
-    pub fn new(api: Arc<Api>, path: &Path, offset: f64, position: f64, speed: f64) -> Result<Self> {
-        let mpv = Mpv::new(
-            api,
-            &[
-                (c"vo", c"libmpv"),
-                // Each extra frame thread can retain a full decoded frame, even on pause.
-                (c"vd-lavc-threads", c"4"),
-                (c"aid", c"no"),
-                (c"sid", c"no"),
-                (c"pause", c"yes"),
-                (c"keep-open", c"yes"),
-            ],
-        )?;
+    pub fn new(path: &Path, offset: f64, position: f64) -> Result<Self> {
+        let mpv = Mpv::new(&[
+            (c"vo", c"libmpv"),
+            // Each extra frame thread can retain a full decoded frame, even on pause.
+            (c"vd-lavc-threads", c"4"),
+            (c"aid", c"no"),
+            (c"sid", c"no"),
+            (c"pause", c"yes"),
+            (c"keep-open", c"yes"),
+        ])?;
         let renderer = Renderer::new(mpv.render_context()?)?;
-        mpv.set(c"speed", &number(speed))?;
         mpv.load(path, (position - offset).max(0.0))?;
         Ok(Self {
             renderer,
@@ -119,11 +115,6 @@ impl Video {
             self.paused = paused;
         }
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub fn set_speed(&self, speed: f64) -> Result<()> {
-        self.mpv.set(c"speed", &number(speed))
     }
 
     pub fn seek(&mut self) {
@@ -248,27 +239,17 @@ fn render(
     width: u32,
     height: u32,
 ) -> Result<Arc<RenderImage>> {
-    let mut size = [width as i32, height as i32];
     let row_bytes = width as usize * 4;
-    let mut stride = row_bytes.next_multiple_of(64);
+    let stride = row_bytes.next_multiple_of(64);
     pixels.resize(
         stride / 64 * height as usize,
         AlignedRow { _bytes: [0; 64] },
     );
-    let ptr = pixels.as_mut_ptr().cast::<u8>();
-    let mut block_for_target_time = 0_i32;
-    let mut params = [
-        RenderParam::value(12, &mut block_for_target_time),
-        RenderParam::value(17, &mut size),
-        RenderParam::string(18, c"bgr0"),
-        RenderParam::value(19, &mut stride),
-        RenderParam(20, ptr.cast()),
-        RenderParam::END,
-    ];
-    context.render(&mut params)?;
+    // SAFETY: AlignedRow is 64 initialized bytes without padding.
     let pixels = unsafe {
-        std::slice::from_raw_parts(pixels.as_ptr().cast::<u8>(), stride * height as usize)
+        std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u8>(), stride * height as usize)
     };
+    context.render(width, height, stride, pixels)?;
     let mut bgra = Vec::with_capacity(row_bytes * height as usize);
     for row in pixels.chunks_exact(stride) {
         bgra.extend_from_slice(&row[..row_bytes]);
