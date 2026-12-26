@@ -1,132 +1,100 @@
-use crate::model::{Song, media_path};
-use std::{fs, path::Path};
-
 mod clipboard;
-use crate::player::probe;
+
+use crate::{
+    model::{Song, media_path},
+    player::probe,
+};
+use std::{fs, path::Path};
 
 pub use clipboard::copy_media;
 
 pub fn rows(song: &Song, root: &Path) -> Vec<(String, String)> {
     let mut rows = Vec::new();
-    let mut add = |label: &str, value: &str| {
-        rows.push((
-            label.to_owned(),
-            if value.is_empty() { "none" } else { value }.to_owned(),
-        ));
+    let mut add = |label: &str, value: Option<String>| {
+        let value = value.filter(|value| !value.is_empty());
+        rows.push((label.to_owned(), value.unwrap_or_else(|| "none".into())));
     };
-    add(
-        "online id",
-        &song.online_id.map(|id| id.to_string()).unwrap_or_default(),
-    );
-    add("md5hash", song.md5_hash.as_deref().unwrap_or_default());
-    add("title", &song.title);
-    add(
-        "title unicode",
-        song.title_unicode.as_deref().unwrap_or_default(),
-    );
-    add("artist", &song.artist);
-    add(
-        "artist unicode",
-        song.artist_unicode.as_deref().unwrap_or_default(),
-    );
-    add("tags", &song.tags.join(" "));
+    add("online id", song.online_id.map(|id| id.to_string()));
+    add("md5hash", song.md5_hash.clone());
+    add("title", Some(song.title.clone()));
+    add("title unicode", song.title_unicode.clone());
+    add("artist", Some(song.artist.clone()));
+    add("artist unicode", song.artist_unicode.clone());
+    add("tags", Some(song.tags.join(" ")));
 
     for (kind, name, hash) in [
-        ("audio", &song.audio_name, Some(song.audio_hash.as_str())),
+        ("audio", &song.audio_name, Some(&song.audio_hash)),
         (
             "background",
             &song.background_name,
-            song.background_hash.as_deref(),
+            song.background_hash.as_ref(),
         ),
-        ("video", &song.video_name, song.video_hash.as_deref()),
+        ("video", &song.video_name, song.video_hash.as_ref()),
     ] {
-        let asset = hash.and_then(|hash| {
+        let file = hash.and_then(|hash| {
             let path = media_path(root, hash)?;
-            let metadata = fs::metadata(&path).ok()?;
-            if !metadata.is_file() {
-                return None;
-            }
-            Some((path, hash, metadata.len()))
+            let metadata = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?;
+            Some((hash, path, metadata.len()))
         });
-        if asset.is_none() && kind != "audio" {
-            add(kind, "");
+        let Some((hash, path, bytes)) = file else {
+            if kind == "audio" {
+                // Every song needs audio, so list what is missing.
+                for detail in ["name", "path", "hash", "file size", "duration"] {
+                    add(&format!("audio {detail}"), None);
+                }
+            } else {
+                add(kind, None);
+            }
             continue;
-        }
+        };
 
-        add(
-            &format!("{kind} name"),
-            asset
-                .as_ref()
-                .map_or("", |_| name.rsplit(['/', '\\']).next().unwrap_or(name)),
-        );
-        add(
-            &format!("{kind} path"),
-            &asset
-                .as_ref()
-                .map(|(path, _, _)| path.display().to_string())
-                .unwrap_or_default(),
-        );
-        add(
-            &format!("{kind} hash"),
-            asset.as_ref().map_or("", |(_, hash, _)| *hash),
-        );
+        let name = name.rsplit(['/', '\\']).next();
+        add(&format!("{kind} name"), name.map(str::to_owned));
+        add(&format!("{kind} path"), Some(path.display().to_string()));
+        add(&format!("{kind} hash"), Some(hash.clone()));
         if kind == "background" {
-            let resolution = asset.as_ref().and_then(|(path, _, _)| {
-                image::ImageReader::open(path)
-                    .ok()?
-                    .with_guessed_format()
-                    .ok()?
-                    .into_dimensions()
-                    .ok()
-            });
-            add("background resolution", &resolution_text(resolution, None));
+            let resolution = image_size(&path).map(|size| resolution_text(size, None));
+            add("background resolution", resolution);
         }
-        add(
-            &format!("{kind} file size"),
-            &asset
-                .as_ref()
-                .map(|(_, _, size)| file_size(*size))
-                .unwrap_or_default(),
-        );
+        add(&format!("{kind} file size"), Some(file_size(bytes)));
         if kind == "background" {
             continue;
         }
 
         let video = kind == "video";
-        let probe = asset
-            .as_ref()
-            .and_then(|(path, _, _)| probe::read(path, video))
-            .unwrap_or_default();
+        let probe = probe::read(&path, video).unwrap_or_default();
         if video {
+            let resolution = probe.resolution;
             add(
                 "video resolution@framerate",
-                &resolution_text(probe.resolution, probe.fps),
+                resolution.map(|size| resolution_text(size, probe.fps)),
             );
         }
-        add(
-            &format!("{kind} duration"),
-            &probe.duration.map(duration).unwrap_or_default(),
-        );
+        add(&format!("{kind} duration"), probe.duration.map(duration));
         if video {
-            add("video codec", probe.codec.as_deref().unwrap_or_default());
             let bitrate = probe.bitrate.or_else(|| {
                 let seconds = probe.duration.filter(|&seconds| seconds > 0.0)?;
-                Some(asset.as_ref()?.2 as f64 * 8.0 / seconds)
+                Some(bytes as f64 * 8.0 / seconds)
             });
-            add(
-                "video bitrate",
-                &bitrate.map(bitrate_text).unwrap_or_default(),
-            );
-            add("video source", "Original");
+            add("video codec", probe.codec);
+            add("video bitrate", bitrate.map(bitrate_text));
+            add("video source", Some("Original".into()));
         }
     }
     rows
 }
 
-fn resolution_text(resolution: Option<(u32, u32)>, fps: Option<f64>) -> String {
-    let Some((width, height)) = resolution else {
-        return String::new();
-    };
+fn image_size(path: &Path) -> Option<(u32, u32)> {
+    // Stored files have no extension to name their format.
+    image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+}
+
+fn resolution_text((width, height): (u32, u32), fps: Option<f64>) -> String {
     let mut value = format!("{width}x{height}");
     if let Some(fps) = fps {
         let fps = format!("{fps:.2}");
@@ -149,8 +117,9 @@ pub(crate) fn file_size(bytes: u64) -> String {
 }
 
 fn duration(seconds: f64) -> String {
-    let minutes = (seconds / 60.0).floor();
-    format!("{minutes:.0}:{:06.3}", seconds - minutes * 60.0)
+    let millis = (seconds * 1000.0).round() as u64;
+    let (minutes, millis) = (millis / 60_000, millis % 60_000);
+    format!("{minutes}:{:02}.{:03}", millis / 1000, millis % 1000)
 }
 
 fn bitrate_text(bits: f64) -> String {
@@ -172,29 +141,41 @@ mod tests {
     fn missing_media_keeps_metadata_rows() {
         let song = Song {
             title: "Example".into(),
+            title_unicode: Some(String::new()),
             tags: vec!["one".into(), "two".into()],
+            background_hash: Some("a".repeat(64)),
             ..Song::default()
         };
         let rows = rows(&song, Path::new("tests/environment"));
-        for (label, value) in [
-            ("title", "Example"),
-            ("tags", "one two"),
-            ("audio duration", "none"),
-            ("background", "none"),
-            ("video", "none"),
-        ] {
-            assert!(rows.contains(&(label.into(), value.into())));
-        }
+        let rows: Vec<_> = rows.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(
+            rows,
+            [
+                ("online id", "none"),
+                ("md5hash", "none"),
+                ("title", "Example"),
+                ("title unicode", "none"),
+                ("artist", "none"),
+                ("artist unicode", "none"),
+                ("tags", "one two"),
+                ("audio name", "none"),
+                ("audio path", "none"),
+                ("audio hash", "none"),
+                ("audio file size", "none"),
+                ("audio duration", "none"),
+                ("background", "none"),
+                ("video", "none"),
+            ]
+        );
     }
 
     #[test]
     fn formats_media_metadata() {
         assert_eq!(file_size(1536), "1.5 KB");
         assert_eq!(duration(62.125), "1:02.125");
-        assert_eq!(
-            resolution_text(Some((640, 480)), Some(29.97)),
-            "640x480@29.97"
-        );
+        assert_eq!(duration(119.9996), "2:00.000");
+        assert_eq!(resolution_text((640, 480), Some(29.97)), "640x480@29.97");
+        assert_eq!(resolution_text((640, 480), Some(30.0)), "640x480@30");
         assert_eq!(bitrate_text(2_500_000.0), "2.5 Mbps");
     }
 }

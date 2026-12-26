@@ -135,12 +135,14 @@ fn apply(cx: &mut HeadlessAppContext, win: Win, token: &str) {
                         s.songs = Default::default();
                         s.order = Default::default();
                         s.current = None;
+                        s.reload_art(cx);
                     }
                     "loading" => {
                         s.loading = true;
                         s.songs = Default::default();
                         s.order = Default::default();
                         s.current = None;
+                        s.reload_art(cx);
                     }
                     "empty-queue" | "none" => {}
                     _ => panic!("unknown token {token}"),

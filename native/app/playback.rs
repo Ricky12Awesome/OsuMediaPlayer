@@ -1,5 +1,6 @@
 //! Moves between songs and mirrors the playback engine's state.
 use super::*;
+use crate::services::NowPlaying;
 use souvlaki::{MediaControlEvent as Media, SeekDirection};
 
 impl Music {
@@ -8,12 +9,16 @@ impl Music {
             e.send(cmd);
         }
     }
-    pub(super) fn apply_volume(&self) {
-        self.send(Command::Volume(if self.prefs.muted {
+    pub(super) fn apply_volume(&mut self) {
+        let volume = if self.prefs.muted {
             0.
         } else {
             self.prefs.volume
-        }));
+        };
+        self.send(Command::Volume(volume));
+        if let Some(services) = &mut self.services {
+            services.set_volume(volume);
+        }
     }
     pub(super) fn stop(&mut self, cx: &mut Cx) {
         self.generation += 1;
@@ -138,22 +143,18 @@ impl Music {
         cx.notify();
     }
     pub(super) fn sync_services(&mut self) {
-        let song = self
-            .current
-            .and_then(|i| self.songs.get(i))
-            .map(AsRef::as_ref);
-        let cover = song.and_then(|s| media_path(&self.root, s.background_hash.as_deref()?));
         if let Some(services) = &mut self.services {
+            let song = self.current.and_then(|i| self.songs.get(i));
+            let artwork = song.and_then(|s| media_path(&self.root, s.background_hash.as_deref()?));
             services.update(
-                song,
-                cover.as_deref(),
-                self.position,
-                self.duration,
-                self.playing,
-                self.prefs.title_unicode,
-                self.prefs.artist_unicode,
-                self.prefs.discord,
-                self.prefs.discord_unicode,
+                &self.prefs,
+                song.map(|song| NowPlaying {
+                    song,
+                    artwork: artwork.as_deref(),
+                    position: self.position,
+                    duration: self.duration,
+                    playing: self.playing,
+                }),
             );
         }
         self.last_sync = Instant::now();
@@ -210,6 +211,7 @@ impl Music {
             if fatal && state.paused {
                 self.started = false;
                 self.playing = false;
+                self.sync_services();
             }
         }
         if !self.prefs.videos || !update.visible {

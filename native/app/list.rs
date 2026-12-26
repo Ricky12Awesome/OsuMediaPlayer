@@ -314,10 +314,7 @@ impl Music {
         } else {
             "Show only favorites"
         }))
-        .child(glyph(if favorites { "HeartFilled" } else { "Heart" }, 14.))
-        .when(!p.favorites.is_empty(), |d| {
-            d.child(count(p.favorites.len()))
-        });
+        .child(glyph(if favorites { "HeartFilled" } else { "Heart" }, 14.));
         let (symbol, direction) = if p.descending {
             ("ArrowDownWideNarrow", "Sort ascending")
         } else {
