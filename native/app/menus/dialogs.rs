@@ -128,7 +128,7 @@ impl Music {
             )
         } else {
             (
-                "Clear the cache?",
+                "Clear the index cache?",
                 "The next refresh reads your whole osu!lazer library again.",
                 "Clear cache",
             )

@@ -1,4 +1,4 @@
-use super::ffi::{Api, Mpv};
+use super::ffi::Mpv;
 use std::{path::Path, time::Duration};
 
 #[derive(Default)]
@@ -11,20 +11,17 @@ pub(crate) struct Probe {
 }
 
 pub(crate) fn read(path: &Path, video: bool) -> Option<Probe> {
-    let mpv = Mpv::new(
-        Api::load().ok()?,
-        &[
-            (c"pause", c"yes"),
-            (c"ao", c"null"),
-            (c"vo", c"null"),
-            (c"osc", c"no"),
-            (c"autoload-files", c"no"),
-            (c"audio-display", c"no"),
-            (c"sid", c"no"),
-            (c"aid", if video { c"no" } else { c"auto" }),
-            (c"vid", if video { c"auto" } else { c"no" }),
-        ],
-    )
+    let mpv = Mpv::new(&[
+        (c"pause", c"yes"),
+        (c"ao", c"null"),
+        (c"vo", c"null"),
+        (c"osc", c"no"),
+        (c"autoload-files", c"no"),
+        (c"audio-display", c"no"),
+        (c"sid", c"no"),
+        (c"aid", if video { c"no" } else { c"auto" }),
+        (c"vid", if video { c"auto" } else { c"no" }),
+    ])
     .ok()?;
     mpv.load(path, 0.).ok()?;
     if !mpv.wait_for_load(Duration::from_secs(3)) {

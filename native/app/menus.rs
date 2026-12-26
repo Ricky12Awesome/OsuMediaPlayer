@@ -53,10 +53,10 @@ pub(super) fn option(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     active: bool,
-    t: Theme,
     cx: &Cx,
     action: impl Fn(&mut Music, &mut Window, &mut Cx) + 'static,
 ) -> Control {
+    let t = theme(cx);
     let d = button(id, cx, action)
         .w_full()
         .justify_start()
@@ -75,7 +75,7 @@ pub(super) fn option(
     })
 }
 /// Marks the row that is in effect.
-fn check(d: Control, active: bool, cx: &Cx) -> Control {
+pub(super) fn check(d: Control, active: bool, cx: &Cx) -> Control {
     d.when(active, |d| {
         d.child(
             row()
@@ -299,7 +299,7 @@ impl Music {
         };
         let rows = Sort::ALL.iter().enumerate().map(|(i, (sort, label))| {
             let active = self.prefs.sort == *sort;
-            let d = option(("sort", i), *label, active, t, cx, move |s, _, cx| {
+            let d = option(("sort", i), *label, active, cx, move |s, _, cx| {
                 s.sort(i, cx)
             })
             .when(active, |d| {
@@ -434,7 +434,7 @@ impl Music {
                 .child(self.picker_menu(cx).flex_shrink_0())
             }
             Popup::Color(index) => self
-                .dropdown(272., 352., cx)
+                .dropdown(272., 258., cx)
                 .overflow_y_scroll()
                 .child(self.color_menu(index, cx).flex_shrink_0()),
             Popup::Shortcuts => return dim(layer).child(self.shortcuts(cx)),

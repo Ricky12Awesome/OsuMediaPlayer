@@ -1,6 +1,6 @@
-use super::{Query, facets, query, search::Search};
+use super::{Query, collection_facets, query, search::Search, sort_key, tag_facets};
 use crate::{
-    model::{BeatmapSearchData, Song},
+    model::{BeatmapSearchData, RealmOrder, Song},
     prefs::Sort,
 };
 use chrono::{DateTime, Utc};
@@ -32,7 +32,7 @@ fn terms_and_text_operators_use_normalized_metadata() {
 }
 
 #[test]
-fn difficulty_filters_share_one_beatmap_and_support_legacy_songs() {
+fn difficulty_filters_share_one_beatmap() {
     let song = Song {
         bpm: 180.0,
         duration: 150.0,
@@ -69,14 +69,10 @@ fn difficulty_filters_share_one_beatmap_and_support_legacy_songs() {
         "tag=mapper",
         "status=r played=yes",
         "status>=r,l",
+        r#"bpm>" ""#,
     ] {
         assert!(!Search::parse(input, now).matches(&song), "{input}");
     }
-    let legacy = Song {
-        beatmap_search: Vec::new(),
-        ..song
-    };
-    assert!(Search::parse("status=unknown bpm=180 played=no", now).matches(&legacy));
 }
 
 fn time(value: &str) -> DateTime<Utc> {
@@ -88,7 +84,10 @@ fn date_ranges_and_elapsed_calendar_units() {
     let now = time("2024-03-31T12:00:00Z");
     let song = Song {
         date_submitted_at: time("2024-02-29T12:00:00Z").timestamp_millis(),
-        last_played_at: time("2024-02-29T12:00:00Z").timestamp_millis(),
+        beatmap_search: vec![BeatmapSearchData {
+            last_played_at: time("2024-02-29T12:00:00Z").timestamp_millis(),
+            ..BeatmapSearchData::default()
+        }],
         ..Song::default()
     };
     for input in [
@@ -106,60 +105,86 @@ fn date_ranges_and_elapsed_calendar_units() {
     ] {
         assert!(!Search::parse(input, now).matches(&song), "{input}");
     }
-    assert!(Search::parse("lastplayed>1y", now).matches(&Song::default()));
+    let never_played = Song {
+        beatmap_search: vec![BeatmapSearchData::default()],
+        ..Song::default()
+    };
+    assert!(Search::parse("lastplayed>1y", now).matches(&never_played));
 }
 
 #[test]
-fn ordering_and_facets_follow_detached_index_rules() {
+fn sort_keys_ignore_case_and_accents_and_compare_numbers_by_value() {
+    let sorted = [
+        "",
+        "-1",
+        "0",
+        "1",
+        "9",
+        "10",
+        "99999999",
+        "123456789",
+        "1234567890",
+        "9".repeat(18).as_str(),
+        "9".repeat(19).as_str(),
+        ":",
+        "Track",
+        "track -",
+        "Tráck 02",
+        "track 2b",
+        "TRACK 10",
+        "track a",
+    ]
+    .map(|name| sort_key(name).into_owned());
+    assert!(sorted.is_sorted_by(|a, b| a < b), "{sorted:?}");
+    for (a, b) in [
+        ("Ｔｒáｃｋ 02", "track 2"),
+        ("000", "0"),
+        ("a1b01", "A01b1"),
+    ] {
+        assert_eq!(sort_key(a), sort_key(b));
+    }
+}
+
+#[test]
+fn filters_sorts_and_facets_use_the_stored_values() {
+    let song = |id: &str, title: &str, added, tags: &[&str], collection: &str| Song {
+        id: id.into(),
+        title: title.into(),
+        date_added_at: added,
+        tags: tags.iter().map(|&tag| tag.into()).collect(),
+        collections: vec![collection.into()],
+        beatmap_search: vec![
+            BeatmapSearchData {
+                duration: added as f64,
+                ..BeatmapSearchData::default()
+            },
+            BeatmapSearchData {
+                duration: 500.0,
+                ..BeatmapSearchData::default()
+            },
+        ],
+        ..Song::default()
+    };
     let songs = [
-        Song {
-            id: "a".into(),
-            title: "Track 10".into(),
-            date_added_at: 2,
-            added_at: 1,
-            collections: vec!["List 10".into()],
-            tags: vec!["rare".into(), "common".into()],
-            ..Song::default()
-        },
-        Song {
-            id: "b".into(),
-            title: "Track 2".into(),
-            title_unicode: Some("Tráck 02".into()),
-            date_added_at: 1,
-            added_at: 2,
-            collections: vec!["List 2".into()],
-            tags: vec!["common".into()],
-            ..Song::default()
-        },
-        Song {
-            id: "c".into(),
-            title: "Alpha".into(),
-            title_unicode: Some("Track 2".into()),
-            date_added_at: 3,
-            added_at: 3,
-            collections: vec!["List 10".into()],
-            tags: vec!["common".into()],
-            ..Song::default()
-        },
+        song("a", "Track 10", 1, &["rare", "common"], "List 10"),
+        song("b", "Track 2", 1, &["common"], "List 2"),
+        song("c", "Alpha", 3, &["common"], "List 10"),
     ];
-    let mut options = Query::default();
-    assert_eq!(query(&songs, &options), [2, 1, 0]);
-    options.descending = true;
-    assert_eq!(query(&songs, &options), [0, 1, 2]);
-    options.descending = false;
-    options.sort = Sort::DateAdded;
+    let mut options = Query {
+        sort: Sort::DateAdded,
+        ..Query::default()
+    };
     assert_eq!(query(&songs, &options), [1, 0, 2]);
-    options.sort = Sort::Added;
-    assert_eq!(query(&songs, &options), [0, 1, 2]);
+    options.sort = Sort::Duration;
+    assert_eq!(query(&songs, &options), [1, 0, 2]);
+    options.descending = true;
+    assert_eq!(query(&songs, &options), [2, 0, 1]);
     assert_eq!(
-        facets(&songs, true),
-        [("List 2".into(), 1), ("List 10".into(), 2)]
-    );
-    assert_eq!(
-        facets(&songs, false),
+        tag_facets(&songs),
         [("common".into(), 3), ("rare".into(), 1)]
     );
 
+    options.descending = false;
     options.collection = "ＬＩＳＴ １０".into();
     options.tags = vec!["ＣＯＭＭＯＮ".into(), "RARE".into(), "rare".into()];
     assert_eq!(query(&songs, &options), [0, 2]);
@@ -170,34 +195,49 @@ fn ordering_and_facets_follow_detached_index_rules() {
 }
 
 #[test]
-fn realm_order_keeps_grouped_titles_and_empty_collections() {
-    use crate::model::RealmOrder;
-    let songs =
-        [("Z", 1, "B"), ("A", usize::MAX, ""), ("C", 0, "C")].map(|(title, collection, name)| {
-            Song {
-                title: title.into(),
-                collections: if name.is_empty() {
-                    vec![]
-                } else {
-                    vec![name.to_owned()]
-                },
-                realm_order: Some(RealmOrder {
-                    collection,
-                    stars: 0.,
-                    added: 0,
-                    tags: String::new(),
-                }),
-                ..Default::default()
-            }
-        });
-    let mut q = Query::default();
-    assert_eq!(query(&songs, &q), [0, 1, 2]);
-    q.sort = Sort::Collection;
-    assert_eq!(query(&songs, &q), [2, 0, 1]);
-    q.descending = true;
-    assert_eq!(query(&songs, &q), [1, 0, 2]);
+fn title_and_collection_sorts_follow_realm() {
+    let songs = [("Z", 1), ("A", usize::MAX), ("C", 0)].map(|(title, collection)| Song {
+        title: title.into(),
+        realm_order: RealmOrder {
+            collection,
+            ..RealmOrder::default()
+        },
+        ..Song::default()
+    });
+    let mut options = Query {
+        sort: Sort::Title,
+        ..Query::default()
+    };
+    assert_eq!(query(&songs, &options), [0, 1, 2]);
+    options.sort = Sort::Collection;
+    assert_eq!(query(&songs, &options), [2, 0, 1]);
+    options.descending = true;
+    assert_eq!(query(&songs, &options), [1, 0, 2]);
+}
+
+#[test]
+fn collections_keep_their_order_and_include_empty_ones() {
+    let songs = ["B", "C", "B"].map(|name| Song {
+        collections: vec![name.into()],
+        ..Song::default()
+    });
     assert_eq!(
-        super::collection_facets(&songs, vec!["C".into(), "B".into(), "Empty".into()]),
-        [("C".into(), 1), ("B".into(), 1), ("Empty".into(), 0)]
+        collection_facets(&songs, ["C", "B", "Empty"].map(String::from).into()),
+        [("C".into(), 1), ("B".into(), 2), ("Empty".into(), 0)]
     );
+}
+
+#[test]
+fn searches_see_changes_to_a_song_they_already_searched() {
+    let mut song = std::sync::Arc::new(Song {
+        title: "First".into(),
+        ..Song::default()
+    });
+    let options = Query {
+        search: "added".into(),
+        ..Query::default()
+    };
+    assert!(query(&[song.clone()], &options).is_empty());
+    Song::edit(&mut song).tags.push("added".into());
+    assert_eq!(query(&[song], &options), [0]);
 }

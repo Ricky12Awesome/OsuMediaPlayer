@@ -147,14 +147,9 @@ impl Music {
                 self.tag_toolbar(cx)
             } else {
                 let all = self.query.collection.is_empty();
-                let d = option(
-                    "all-facets",
-                    "All collections",
-                    all,
-                    theme(cx),
-                    cx,
-                    |s, w, cx| s.select_facet(None, w, cx),
-                );
+                let d = option("all-facets", "All collections", all, cx, |s, w, cx| {
+                    s.select_facet(None, w, cx)
+                });
                 row()
                     .flex_shrink_0()
                     .h(r(TOOLBAR))
@@ -245,7 +240,7 @@ impl Music {
                         let i = s.facets.rows[at];
                         let (name, songs) = &rows[i];
                         let active = s.has_facet(tags, name);
-                        let d = option(("facet", i), name, active, t, cx, move |s, w, cx| {
+                        let d = option(("facet", i), name, active, cx, move |s, w, cx| {
                             s.select_facet(Some(i), w, cx)
                         })
                         .tooltip(hint(name));

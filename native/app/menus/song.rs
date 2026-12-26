@@ -218,13 +218,11 @@ impl Music {
         if let Some((submenu, rows, groups, None)) = open {
             let origin = at(SUB_WIDTH, height(rows + 1, groups.len() + 1));
             let label = PARENTS[submenu as usize].0;
-            let back = option("back", label, false, theme(cx), cx, |s, _, _| {
-                s.step_submenu(false)
-            })
-            .aria_label("Back")
-            // Moves the arrow in front of the label.
-            .flex_row_reverse()
-            .child(chevron(14., 0.5));
+            let back = option("back", label, false, cx, |s, _, _| s.step_submenu(false))
+                .aria_label("Back")
+                // Moves the arrow in front of the label.
+                .flex_row_reverse()
+                .child(chevron(14., 0.5));
             let menu = panel("song-submenu", origin, SUB_WIDTH)
                 .child(back)
                 .child(separator(cx));
@@ -264,20 +262,15 @@ impl Music {
                 }))
         };
         menu.child(point_at(
-            option(
-                "Add to queue",
-                "Add to queue",
-                false,
-                t,
-                cx,
-                move |s, _, _| s.enqueue(index),
-            ),
+            option("Add to queue", "Add to queue", false, cx, move |s, _, _| {
+                s.enqueue(index)
+            }),
             0,
             None,
         ))
         .child(separator(cx))
         .children(PARENTS.iter().enumerate().map(|(i, &(label, submenu))| {
-            let d = option(label, label, false, t, cx, move |s, _, _| {
+            let d = option(label, label, false, cx, move |s, _, _| {
                 s.submenu = Some(submenu);
                 s.cursor = NOWHERE;
             })
@@ -299,7 +292,7 @@ impl Music {
             }
             for (label, target) in group {
                 let missing = target.is_none();
-                let d = option(label, label, false, theme(cx), cx, move |s, _, cx| {
+                let d = option(label, label, false, cx, move |s, _, cx| {
                     if let Some(target) = target.clone() {
                         s.run_target(target, cx);
                     }

@@ -157,6 +157,28 @@ impl Player {
     fn press(&mut self, id: impl Into<ElementId>) {
         press(&mut self.cx, self.win, id);
     }
+    /// Presses and releases before the next frame, unlike `press`.
+    fn tap(&mut self, id: impl Into<ElementId>) {
+        let position = placed(id).center();
+        self.update(|_, w, cx| {
+            let down = MouseDownEvent {
+                position,
+                click_count: 1,
+                ..Default::default()
+            };
+            let up = MouseUpEvent {
+                position,
+                click_count: 1,
+                ..Default::default()
+            };
+            w.defer(cx, move |w, cx| {
+                w.dispatch_event(down.to_platform_input(), cx);
+                w.dispatch_event(up.to_platform_input(), cx);
+            });
+        });
+        self.draw();
+        self.draw();
+    }
     fn key(&mut self, name: &'static str) {
         key(&mut self.cx, self.win, name);
     }
@@ -391,7 +413,7 @@ fn menus_and_dialogs_stay_inside_every_window() {
         (1440., 920., 2.),
     ] {
         p.resize(width, height);
-        p.update(|s, _, _| s.zoom = zoom);
+        p.update(|s, _, _| s.zoom_level = zoom);
         p.draw();
         let check = |id: &'static str| {
             let b = placed(id);
@@ -572,6 +594,217 @@ fn settings_apply_colors_only_when_confirmed_and_scroll_to_the_end() {
             });
         }
     }
+}
+
+fn type_value(p: &mut Player, id: &'static str, text: &'static str) {
+    p.press(id);
+    p.update(|s, _, cx| {
+        assert!(s.panel.editing.is_some(), "{id} is not being edited");
+        s.panel
+            .editor
+            .update(cx, |input, _| input.content = text.into());
+    });
+    p.draw();
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn typed_values_are_checked_and_stay_with_their_setting() {
+    // Large enough to show every option without scrolling.
+    let mut p = Player::open(2400., 2300.);
+    p.update(|s, w, _| {
+        // Fields only notice that they lost focus in the active window.
+        w.activate_window();
+        s.prefs.settings_open = true;
+        s.panel.visualizer = true;
+    });
+    p.draw();
+    for (text, width) in [
+        ("40", 40.),
+        (" 55 % ", 55.),
+        ("900", 100.),
+        ("-3", 10.),
+        ("wide", 10.),
+        ("", 10.),
+        ("inf", 10.),
+    ] {
+        type_value(&mut p, "edit-Bar width-0", text);
+        p.key("enter");
+        p.read(|s| {
+            assert_eq!(s.prefs.visualizer.bar_width, width, "{text:?}");
+            assert!(s.panel.editing.is_none());
+        });
+    }
+    type_value(&mut p, "edit-Bar width-0", "70");
+    p.key("escape");
+    p.read(|s| assert_eq!(s.prefs.visualizer.bar_width, 10.));
+
+    // Restoring the defaults includes a value that is still being typed.
+    type_value(&mut p, "edit-Bar width-0", "70");
+    p.tap("Restore");
+    p.read(|s| assert_eq!(s.prefs.visualizer, visualizer::Settings::default()));
+
+    // Removing a range must not move its unfinished value to the one after it.
+    p.press("Audio");
+    p.press("Add frequency range");
+    let second = p.read(|s| s.prefs.visualizer.frequency_ranges[1].clone());
+    assert_eq!((second.min, second.max), (16001., 21001.));
+    type_value(&mut p, "edit-Lowest frequency-0", "500");
+    p.tap(("remove-range", 0usize));
+    p.read(|s| assert_eq!(s.prefs.visualizer.frequency_ranges, [second]));
+    assert!(find(("remove-range", 0usize)).is_none(), "one range stays");
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn settings_only_offer_what_has_an_effect() {
+    let mut p = Player::open(2400., 2300.);
+    p.update(|s, _, _| s.prefs.settings_open = true);
+    p.draw();
+    let shown = |id: &'static str| find(id).is_some();
+    p.press(("Unicode names", 1usize));
+    p.read(|s| assert_eq!(s.prefs.discord_unicode, super::prefs::DiscordUnicode::On));
+    p.press("Rich Presence");
+    assert!(find(("Unicode names", 1usize)).is_none());
+    assert!(!shown("slider-Blur amount-0"));
+    p.press("Blur background");
+    p.press(("choice", 4usize));
+    p.read(|s| assert_eq!(s.prefs.blur_style, super::artwork::BlurStyle::Directional));
+    assert!(shown("slider-Blur amount-0") && find(("Blur direction", 0usize)).is_some());
+
+    p.press(("Settings", 1usize));
+    for group in ["Position", "Audio", "Color", "Performance"] {
+        p.press(group);
+    }
+    use visualizer::{LinePosition, Mode, Style};
+    for (style, mode, position, visible, hidden) in [
+        (
+            Style::Circle,
+            Mode::Spectrum,
+            LinePosition::Bottom,
+            &[
+                "slider-Bar width-0",
+                "slider-Radius-0",
+                "slider-Lowest frequency-0",
+            ][..],
+            &["Placement", "slider-Padding-0"][..],
+        ),
+        (
+            Style::Ring,
+            Mode::Energy,
+            LinePosition::Bottom,
+            &["slider-Radius-0", "slider-Center offset-0"],
+            &[
+                "slider-Bar width-0",
+                "slider-Lowest frequency-0",
+                "Mirror frequencies",
+            ],
+        ),
+        (
+            Style::Line,
+            Mode::Waveform,
+            LinePosition::MiddleVertical,
+            &["Placement", "Mirror frequencies"],
+            &["slider-Gap-0", "slider-Radius-0", "slider-Center offset-0"],
+        ),
+    ] {
+        p.update(|s, _, _| {
+            let v = &mut s.prefs.visualizer;
+            (v.style, v.mode, v.line_position) = (style, mode, position);
+        });
+        p.draw();
+        for id in visible {
+            assert!(shown(id), "{style:?} needs {id}");
+        }
+        for id in hidden {
+            assert!(!shown(id), "{style:?} has no use for {id}");
+        }
+    }
+    assert!(find(("color", 0usize)).is_none());
+    p.press(("Colors", 1usize));
+    assert!(find(("color", 1usize)).is_some());
+
+    p.press("Shape");
+    assert!(!shown("edit-Bars / bumps-0") && shown("Shape"));
+    p.press("Audio visualizer");
+    p.read(|s| assert!(!s.prefs.visualizer.enabled));
+    assert!(!shown("Shape") && !shown("Style") && shown("Import"));
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn settings_fit_every_panel_and_open_the_shortcuts() {
+    let mut p = Player::open(2400., 2300.);
+    p.update(|s, _, _| {
+        s.root = "/a/very/long/path".repeat(20).into();
+        s.prefs.settings_width = super::prefs::SETTINGS_WIDTH.0;
+        s.prefs.blur_style = super::artwork::BlurStyle::Directional;
+        s.prefs.visualizer.color_mode = visualizer::ColorMode::Custom;
+    });
+    p.press("settings");
+    p.press(("Settings", 1usize));
+    for group in ["Audio", "Color", "Performance"] {
+        p.press(group);
+    }
+    for (width, height, zoom) in [
+        (360., 580., 1.),
+        (390., 844., 1.),
+        (390., 844., 0.75),
+        (390., 844., 1.25),
+        (1080., 1920., 1.),
+        (900., 700., 1.),
+        (1440., 920., 1.),
+        (1440., 920., 2.),
+    ] {
+        p.resize(width, height);
+        for tab in [0, 1] {
+            p.update(|s, _, _| {
+                s.zoom_level = zoom;
+                s.panel.visualizer = tab == 1;
+            });
+            p.draw();
+            p.draw();
+            let panel = p.read(|s| s.panel.scroll[tab].bounds());
+            let general = [
+                "library-path".into(),
+                "Choose folder".into(),
+                "Refresh".into(),
+                ("Song list", 1usize).into(),
+                ("Unicode names", 0usize).into(),
+                ("Unicode names", 2usize).into(),
+                "slider-Dim background-0".into(),
+                "Blur background".into(),
+                "Import".into(),
+                "Clear cache".into(),
+            ];
+            let visual = [
+                "Style".into(),
+                ("Analyze", 0usize).into(),
+                ("Analyze", 2usize).into(),
+                "edit-Highest frequency-0".into(),
+                ("Frequency scale", 1usize).into(),
+                "Add frequency range".into(),
+                ("color", 1usize).into(),
+                ("Frame rate", 2usize).into(),
+                "Import".into(),
+                "Restore".into(),
+            ];
+            let header = ["settings-shortcuts".into(), "settings-close".into()];
+            let ids: [ElementId; 10] = if tab == 0 { general } else { visual };
+            for id in ids.into_iter().chain(header) {
+                let b = placed(id.clone());
+                assert!(
+                    b.left() >= panel.left() && b.right() <= panel.right(),
+                    "{id:?} leaves the panel at {width}x{height}, zoom {zoom}: {b:?} {panel:?}"
+                );
+            }
+        }
+    }
+    p.press("settings-shortcuts");
+    p.read(|s| assert_eq!(s.popup, Some(Popup::Shortcuts)));
+    p.key("escape");
+    p.press("settings-close");
+    p.read(|s| assert!(!s.prefs.settings_open));
 }
 
 #[test]
@@ -874,4 +1107,23 @@ fn render_fixture() -> anyhow::Result<()> {
         assert!(green > 10, "{name} did not paint onto the stage");
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn zoom_never_leaves_less_room_than_the_smallest_window() {
+    let mut p = Player::open(390., 844.);
+    for _ in 0..5 {
+        p.key("ctrl-=");
+        p.draw();
+    }
+    assert!((p.read(|s| s.width()) - 360.).abs() < 0.1);
+    p.key("ctrl--");
+    p.draw();
+    assert_eq!(p.read(|s| s.zoom), 1.);
+    // A chosen level comes back when the window has room for it again.
+    p.key("ctrl-=");
+    p.resize(1440., 920.);
+    p.draw();
+    assert_eq!(p.read(|s| s.zoom), 1.1);
 }
