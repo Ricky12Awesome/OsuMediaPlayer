@@ -156,7 +156,7 @@ impl Search {
         let mut search = Self::default();
         for token in TOKENS.find_iter(input).map(|token| token.as_str()) {
             let Some(parts) = OPERATOR.captures(token) else {
-                search.terms.push(norm(unquote(token)));
+                search.terms.push(norm(unquote(token)).into_owned());
                 continue;
             };
             let op = match &parts[2] {
@@ -172,7 +172,7 @@ impl Search {
                 .add_filter(&parts[1].to_ascii_lowercase(), op, unquote(&parts[3]), now)
                 .is_none()
             {
-                search.terms.push(norm(token));
+                search.terms.push(norm(token).into_owned());
             }
         }
         search
@@ -188,7 +188,7 @@ impl Search {
         let negate = matches!(op, Operator::NotEqual);
         match name {
             "title" | "artist" | "source" | "tag" if op.equality() && !value.is_empty() => {
-                let expected = norm(value);
+                let expected = norm(value).into_owned();
                 if name == "tag" {
                     self.maps.push(Box::new(move |map| {
                         map.user_tags.iter().any(|tag| norm(tag) == expected) != negate
@@ -282,43 +282,28 @@ impl Search {
     }
 
     pub(super) fn matches(&self, song: &Song) -> bool {
-        if !self.terms.is_empty() {
-            let text = [
-                song.title.as_str(),
-                song.title_unicode.as_deref().unwrap_or(""),
-                &song.artist,
-                song.artist_unicode.as_deref().unwrap_or(""),
-                &song.source,
-            ]
-            .into_iter()
-            .chain(
-                song.tags
+        self.terms
+            .iter()
+            .all(|term| song.search_text.get_or_init(|| text(song)).contains(term))
+            && self.songs.iter().all(|filter| filter(song))
+            && (self.maps.is_empty()
+                || song
+                    .beatmap_search
                     .iter()
-                    .chain(&song.collections)
-                    .map(String::as_str),
-            )
-            .collect::<Vec<_>>()
-            .join(" ");
-            let text = norm(&text);
-            if !self.terms.iter().all(|term| text.contains(term)) {
-                return false;
-            }
-        }
-        if !self.songs.iter().all(|filter| filter(song)) {
-            return false;
-        }
-        let matches_map = |map: &BeatmapSearchData| self.maps.iter().all(|filter| filter(map));
-        self.maps.is_empty()
-            || if song.beatmap_search.is_empty() {
-                matches_map(&BeatmapSearchData {
-                    duration: song.duration,
-                    bpm: song.bpm,
-                    last_played_at: song.last_played_at,
-                    status: -3,
-                    user_tags: Vec::new(),
-                })
-            } else {
-                song.beatmap_search.iter().any(matches_map)
-            }
+                    .any(|map| self.maps.iter().all(|filter| filter(map))))
     }
+}
+
+// Joined because a quoted phrase may span fields. Normalizing them one by one is faster, as
+// most are plain ASCII even when another field of the song is not.
+fn text(song: &Song) -> String {
+    let title = song.title_unicode.as_deref().unwrap_or("");
+    let artist = song.artist_unicode.as_deref().unwrap_or("");
+    [&song.title, title, &song.artist, artist, &song.source]
+        .into_iter()
+        .chain(song.tags.iter().map(String::as_str))
+        .chain(song.collections.iter().map(String::as_str))
+        .map(norm)
+        .collect::<Vec<_>>()
+        .join(" ")
 }

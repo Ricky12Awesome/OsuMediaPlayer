@@ -1,7 +1,7 @@
 use super::Progress;
 use crate::{
     model::{BeatmapSearchData, Library, RealmOrder, Song, media_path, valid_hash},
-    query::compare_names,
+    query::{norm, sort_key},
 };
 use anyhow::{Context, Result, bail, ensure};
 use bincode::Options as _;
@@ -19,7 +19,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use unicode_normalization::UnicodeNormalization;
 
 type Callback = unsafe extern "C" fn(*mut c_void, c_int, *const c_char, usize) -> c_int;
 
@@ -204,7 +203,7 @@ impl<'a> Reader<'a> {
     }
 
     fn index_collections(&mut self, mut collections: Vec<Collection<'_>>) {
-        collections.sort_by(|a, b| compare_names(a.name.trim(), b.name.trim()));
+        collections.sort_by_cached_key(|collection| sort_key(collection.name.trim()).into_owned());
         let mut position = 0;
         for collection in collections {
             let name = collection.name.trim();
@@ -224,7 +223,7 @@ impl<'a> Reader<'a> {
     }
 
     fn add_map(&mut self, set: &Set, map: &Beatmap<'_>) {
-        let hash = ascii_lowercase(map.hash);
+        let hash = norm(map.hash);
         let dir = set
             .directories
             .get(hash.as_ref())
@@ -255,18 +254,18 @@ impl<'a> Reader<'a> {
                 audio_name: audio.name.clone(),
                 online_id: (set.online_id > 0).then_some(set.online_id),
                 bpm: map.bpm,
-                realm_order: Some(RealmOrder {
+                realm_order: RealmOrder {
                     collection: usize::MAX,
                     stars: map.stars,
                     added: map.added,
                     tags: map.tags.into(),
-                }),
+                },
                 ..Song::default()
             };
             self.songs.push(Arc::new(song));
         }
         // A published batch may still be visible while we group another difficulty.
-        let song = Arc::make_mut(&mut self.songs[index]);
+        let song = Song::edit(&mut self.songs[index]);
         // Some difficulties do not name the set's video. Until one does, show the likeliest
         // file, because only a difficulty that names it knows its offset.
         if (first || self.guessed_videos.contains(&index))
@@ -306,7 +305,7 @@ impl<'a> Reader<'a> {
         for tag in &user_tags {
             push_unique(&mut song.tags, tag);
         }
-        let order = song.realm_order.as_mut().unwrap();
+        let order = &mut song.realm_order;
         order.stars = order.stars.min(map.stars);
         order.added = order.added.min(map.added);
         if map.tags < order.tags.as_str() {
@@ -417,10 +416,9 @@ pub(super) fn read(
         .unwrap_or_else(|panic| resume_unwind(panic))
         .with_context(|| format!("Reading {}", database.display()))?;
     for song in &mut reader.songs {
-        if song.tags.len() > 1 || song.collections.len() > 1 {
-            let song = Arc::make_mut(song);
-            song.tags.sort_by(|a, b| compare_names(a, b));
-            song.collections.sort_by(|a, b| compare_names(a, b));
+        let song = Song::edit(song);
+        for names in [&mut song.tags, &mut song.collections] {
+            names.sort_by_cached_key(|name| sort_key(name).into_owned());
         }
     }
     Ok(Library {
@@ -457,7 +455,7 @@ fn filename_key(filename: &str) -> Cow<'_, str> {
                 .split('/')
                 .all(|part| !matches!(part, "" | "." | "..")))
     {
-        return ascii_lowercase(filename);
+        return norm(filename);
     }
     let cleaned = filename.replace('\\', "/");
     let absolute = cleaned.starts_with('/');
@@ -481,20 +479,7 @@ fn filename_key(filename: &str) -> Cow<'_, str> {
     if cleaned.ends_with('/') && normalized != "/" {
         normalized.push('/');
     }
-    if normalized.is_ascii() {
-        normalized.make_ascii_lowercase();
-        normalized.into()
-    } else {
-        normalized.nfkc().collect::<String>().to_lowercase().into()
-    }
-}
-
-fn ascii_lowercase(value: &str) -> Cow<'_, str> {
-    if value.bytes().any(|byte| byte.is_ascii_uppercase()) {
-        value.to_ascii_lowercase().into()
-    } else {
-        value.into()
-    }
+    norm(&normalized).into_owned().into()
 }
 
 fn directory(path: &str) -> &str {
