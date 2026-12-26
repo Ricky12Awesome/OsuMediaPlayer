@@ -1,22 +1,28 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { once } from "node:events";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { after } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 import Realm from "realm";
-import { type BeatmapSet, Schema } from "../scripts/client-model.ts";
+import type { BeatmapSet } from "../scripts/client-model.ts";
+import type {
+  FixtureAsset,
+  FixtureSong,
+} from "../scripts/create-test-environment.ts";
 import { hashedFilePath } from "../scripts/lazer-path.ts";
-
-type Asset = { filename: string; hash: string };
-type FixtureSong = {
-  title: string;
-  color: string;
-  audio: Asset;
-  background?: Asset;
-  video?: Asset;
-  beatmap: Asset;
-};
 
 const environment = resolve("tests/environment");
 const ffmpeg = process.env.FFMPEG_PATH || "ffmpeg";
@@ -25,20 +31,10 @@ const ffprobe = process.env.FFPROBE_PATH || "ffprobe";
 after(() => Realm.shutdown());
 
 async function output(command: string, args: string[]): Promise<Buffer> {
-  return new Promise((resolveOutput, reject) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
-    const chunks: Buffer[] = [];
-    let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString().slice(0, 4096 - stderr.length);
-    });
-    child.once("error", reject);
-    child.once("close", (code) => {
-      if (code === 0) resolveOutput(Buffer.concat(chunks));
-      else reject(new Error(`${command} exited with ${code}: ${stderr}`));
-    });
+  const { stdout } = await promisify(execFile)(command, args, {
+    encoding: "buffer",
   });
+  return stdout;
 }
 
 async function probe(filename: string): Promise<{
@@ -78,8 +74,7 @@ test("generated Realm and hashed assets cover media containers without an osu! i
 
   const realm = new Realm({
     path: join(environment, "client.realm"),
-    schema: Schema,
-    schemaVersion: 52,
+    readOnly: true,
   });
   try {
     const sets = [...realm.objects<BeatmapSet>("BeatmapSet")];
@@ -98,7 +93,7 @@ test("generated Realm and hashed assets cover media containers without an osu! i
         expected.background,
         expected.video,
         expected.beatmap,
-      ].filter((asset): asset is Asset => asset !== undefined);
+      ].filter((asset): asset is FixtureAsset => asset !== undefined);
       assert.deepEqual(
         new Map(set.Files.map((file) => [file.Filename, file.File?.Hash])),
         new Map(assets.map((asset) => [asset.filename, asset.hash])),
@@ -208,3 +203,51 @@ test("generated Realm and hashed assets cover media containers without an osu! i
     realm.close();
   }
 });
+
+test(
+  "a failed or interrupted rebuild keeps the old fixture and cleans up",
+  { skip: process.platform === "win32" && "needs a shell script and signals" },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "osu-rebuild-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const fixture = join(root, "tests", "environment");
+    await mkdir(fixture, { recursive: true });
+    await writeFile(join(fixture, "client.realm"), "previous");
+    const encoder = join(root, "ffmpeg");
+    const rebuild = async (script: string) => {
+      await writeFile(encoder, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      // A separate process group receives signals the way a terminal sends them.
+      return spawn(
+        process.execPath,
+        [resolve("scripts/create-test-environment.ts")],
+        {
+          cwd: root,
+          detached: true,
+          env: { ...process.env, FFMPEG_PATH: encoder },
+          stdio: "ignore",
+        },
+      );
+    };
+    const assertUnchanged = async () => {
+      assert.deepEqual(await readdir(join(root, "tests")), ["environment"]);
+      assert.equal(
+        await readFile(join(fixture, "client.realm"), "utf8"),
+        "previous",
+      );
+    };
+
+    const [failure] = await once(await rebuild("exit 1"), "exit");
+    assert.equal(failure, 1);
+    await assertUnchanged();
+
+    const started = join(root, "started");
+    const child = await rebuild(`touch "${started}"\nexec sleep 30`);
+    const exit = once(child, "exit");
+    for (let i = 0; i < 100 && !(await readdir(root)).includes("started"); i++)
+      await sleep(50);
+    process.kill(-child.pid!, "SIGINT");
+    process.kill(-child.pid!, "SIGINT");
+    assert.deepEqual(await exit, [130, null]);
+    await assertUnchanged();
+  },
+);
