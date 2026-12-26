@@ -83,58 +83,28 @@ impl Music {
         );
 
         let shape = |d: Div| {
-            d.child(slider(range!(
-                "Bars / bumps",
-                "",
-                8.,
-                256.,
-                1.,
-                visualizer.bar_count
-            )))
+            d.child(slider(
+                range!("Bars / bumps", 8. to 256. "" by 1., visualizer.bar_count),
+            ))
             .when(bars, |d| {
-                d.child(slider(range!(
-                    "Bar width",
-                    "%",
-                    10.,
-                    100.,
-                    1.,
-                    visualizer.bar_width
-                )))
-                .child(slider(range!(
-                    "Gap",
-                    " px",
-                    0.,
-                    40.,
-                    0.5,
-                    visualizer.gap
-                )))
+                d.child(slider(
+                    range!("Bar width", 10. to 100. "%" by 1., visualizer.bar_width),
+                ))
+                .child(slider(
+                    range!("Gap", 0. to 40. " px" by 0.5, visualizer.gap),
+                ))
             })
-            .child(slider(range!(
-                "Length",
-                "%",
-                0.,
-                100.,
-                1.,
-                visualizer.bar_length
-            )))
+            .child(slider(
+                range!("Length", 0. to 100. "%" by 1., visualizer.bar_length),
+            ))
             .when(!(trace && middle), |d| {
-                d.child(slider(range!(
-                    "Center offset",
-                    "%",
-                    0.,
-                    100.,
-                    1.,
-                    visualizer.center_offset
-                )))
+                d.child(slider(
+                    range!("Center offset", 0. to 100. "%" by 1., visualizer.center_offset),
+                ))
             })
-            .child(slider(range!(
-                "Thickness",
-                " px",
-                0.5,
-                12.,
-                0.5,
-                visualizer.line_thickness
-            )))
+            .child(slider(
+                range!("Thickness", 0.5 to 12. " px" by 0.5, visualizer.line_thickness),
+            ))
             // Every bar shows the same level in this mode.
             .when(v.mode != Mode::Energy, |d| {
                 d.child(self.toggle_setting(
@@ -160,59 +130,31 @@ impl Music {
                     |p, v| p.visualizer.line_position = v,
                     cx,
                 ))
-                .child(slider(range!(
-                    "Padding",
-                    "%",
-                    0.,
-                    40.,
-                    1.,
-                    visualizer.line_padding
-                )))
+                .child(slider(
+                    range!("Padding", 0. to 40. "%" by 1., visualizer.line_padding),
+                ))
             })
-            .child(slider(range!("Size", "%", 25., 150., 1., visualizer.scale)))
+            .child(slider(
+                range!("Size", 25. to 150. "%" by 1., visualizer.scale),
+            ))
             .when(!line, |d| {
-                d.child(slider(range!(
-                    "Radius",
-                    "%",
-                    1.,
-                    45.,
-                    1.,
-                    visualizer.radius
-                )))
+                d.child(slider(
+                    range!("Radius", 1. to 45. "%" by 1., visualizer.radius),
+                ))
             })
-            .child(slider(range!(
-                "Horizontal position",
-                "%",
-                0.,
-                100.,
-                1.,
-                visualizer.position_x
-            )))
-            .child(slider(range!(
-                "Vertical position",
-                "%",
-                0.,
-                100.,
-                1.,
-                visualizer.position_y
-            )))
+            .child(slider(
+                range!("Horizontal position", 0. to 100. "%" by 1., visualizer.position_x),
+            ))
+            .child(slider(
+                range!("Vertical position", 0. to 100. "%" by 1., visualizer.position_y),
+            ))
             .when(!line, |d| {
-                d.child(slider(range!(
-                    "Starting angle",
-                    "°",
-                    0.,
-                    360.,
-                    1.,
-                    visualizer.rotation
-                )))
-                .child(slider(range!(
-                    "Rotation speed",
-                    "°/s",
-                    -180.,
-                    180.,
-                    1.,
-                    visualizer.rotation_speed
-                )))
+                d.child(slider(
+                    range!("Starting angle", 0. to 360. "°" by 1., visualizer.rotation),
+                ))
+                .child(slider(
+                    range!("Rotation speed", -180. to 180. "°/s" by 1., visualizer.rotation_speed),
+                ))
             })
         };
         let audio = |d: Div| {
@@ -223,22 +165,12 @@ impl Music {
                 |p, v| p.visualizer.mode = v,
                 cx,
             ))
-            .child(slider(range!(
-                "Response time",
-                " ms",
-                0.,
-                1000.,
-                1.,
-                visualizer.responsiveness_ms
-            )))
-            .child(slider(range!(
-                "Sensitivity",
-                "×",
-                0.1,
-                15.,
-                0.1,
-                visualizer.sensitivity
-            )))
+            .child(slider(
+                range!("Response time", 0. to 1000. " ms" by 1., visualizer.responsiveness_ms),
+            ))
+            .child(slider(
+                range!("Sensitivity", 0.1 to 15. "×" by 0.1, visualizer.sensitivity),
+            ))
             .child(self.choice(
                 "FFT size",
                 visualizer::FFT_SIZES,
@@ -249,30 +181,15 @@ impl Music {
             .when(v.mode == Mode::Spectrum, |d| d.child(self.frequencies(cx)))
         };
         let motion = |d: Div| {
-            d.child(slider(range!(
-                "Size pulse",
-                "%",
-                0.,
-                100.,
-                1.,
-                visualizer.boom
-            )))
-            .child(slider(range!(
-                "Bass impact",
-                "%",
-                0.,
-                100.,
-                1.,
-                visualizer.bass_impact
-            )))
-            .child(slider(range!(
-                "Beat highlight",
-                "%",
-                0.,
-                100.,
-                1.,
-                visualizer.beat_impact
-            )))
+            d.child(slider(
+                range!("Size pulse", 0. to 100. "%" by 1., visualizer.boom),
+            ))
+            .child(slider(
+                range!("Bass impact", 0. to 100. "%" by 1., visualizer.bass_impact),
+            ))
+            .child(slider(
+                range!("Beat highlight", 0. to 100. "%" by 1., visualizer.beat_impact),
+            ))
             .child(self.toggle_setting(
                 "Respect reduced motion",
                 v.respect_reduced_motion,
@@ -291,15 +208,12 @@ impl Music {
             .when(v.color_mode == ColorMode::Custom, |d| {
                 d.children([0, 1].map(|i| self.color_setting(i, cx)))
             })
-            .child(slider(range!(
-                "Opacity",
-                "%",
-                0.,
-                100.,
-                1.,
-                visualizer.opacity
-            )))
-            .child(slider(range!("Glow", "%", 0., 100., 1., visualizer.glow)))
+            .child(slider(
+                range!("Opacity", 0. to 100. "%" by 1., visualizer.opacity),
+            ))
+            .child(slider(
+                range!("Glow", 0. to 100. "%" by 1., visualizer.glow),
+            ))
         };
         let performance = |d: Div| {
             d.child(self.choice(

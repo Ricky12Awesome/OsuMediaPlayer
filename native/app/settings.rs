@@ -3,9 +3,9 @@ use super::*;
 use menus::option;
 pub(super) use visual::ColorDraft;
 
-/// Describes a numeric preference by its name, unit, limits, step and field.
+/// Describes a numeric preference by its name, limits, unit, step and field.
 macro_rules! range {
-    ($name:literal, $unit:literal, $min:expr, $max:expr, $step:expr, $($field:ident).+) => {
+    ($name:literal, $min:literal to $max:literal $unit:literal by $step:literal, $($field:ident).+) => {
         RangeControl {
             name: $name,
             unit: $unit,
@@ -538,7 +538,7 @@ impl Music {
                 ]
                 .map(|(label, value, set)| self.toggle_setting(label, value, set, cx)),
             )
-            .child(self.slider(range!("Dim background", "%", 0., 100., 1., dim), cx))
+            .child(self.slider(range!("Dim background", 0. to 100. "%" by 1., dim), cx))
             .child(self.choice(
                 "Blur background",
                 artwork::BlurStyle::ALL,
@@ -556,7 +556,7 @@ impl Music {
                 ))
             })
             .when(blurred, |d| {
-                d.child(self.slider(range!("Blur amount", " px", 1., 24., 1., blur), cx))
+                d.child(self.slider(range!("Blur amount", 1. to 24. " px" by 1., blur), cx))
             });
         let discord = card(cx)
             .child(self.toggle_setting("Rich Presence", p.discord, |p, v| p.discord = v, cx))
