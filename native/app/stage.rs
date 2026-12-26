@@ -491,21 +491,20 @@ impl Music {
             .when(p.dim > 0., |d| {
                 d.child(div().absolute().inset_0().bg(black().opacity(p.dim / 100.)))
             });
-        if p.visualizer.enabled && self.playing {
-            // Show an unconfirmed color without saving it.
-            let preview = self.panel.color.as_ref().map(|draft| {
-                let mut settings = p.visualizer.clone();
-                draft.apply(&mut settings);
-                settings
-            });
-            stage = stage.child(self.visualizer.render(
-                preview.as_ref().unwrap_or(&p.visualizer),
-                &self.spectrum,
-                &self.waveform,
-                t.accent,
-                t.pale,
-            ));
-        }
+        // Show an unconfirmed color without saving it.
+        let preview = self.panel.color.as_ref().map(|draft| {
+            let mut settings = p.visualizer.clone();
+            draft.apply(&mut settings);
+            settings
+        });
+        stage = stage.children(self.visualizer.render(
+            preview.as_ref().unwrap_or(&p.visualizer),
+            self.playing,
+            &self.spectrum,
+            &self.waveform,
+            [t.accent, t.pale],
+            cx,
+        ));
         stage
             .when_some(self.song().filter(|_| p.caption), |d, song| {
                 d.child(self.caption(song, cx))

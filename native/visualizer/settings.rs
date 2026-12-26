@@ -166,14 +166,15 @@ impl Default for Settings {
             bar_width: 75.0,
             bar_length: 20.0,
             gap: 2.0,
-            center_offset: 50.0,
+            center_offset: 0.0,
             radius: 25.0,
             line_thickness: 2.0,
             position_x: 50.0,
             position_y: 50.0,
             scale: 100.0,
             rotation_speed: 0.0,
-            rotation: 0.0,
+            // Starts a circle's spectrum at the bottom, so its mirrored halves stand side by side.
+            rotation: 90.0,
             sensitivity: 1.5,
             boom: 25.0,
             bass_impact: 50.0,
@@ -185,7 +186,7 @@ impl Default for Settings {
             resolution: 100,
             bar_count: 64,
             enabled: true,
-            mirror: false,
+            mirror: true,
             reverse: false,
             respect_reduced_motion: true,
             color1: "#ff66aa".into(),
@@ -257,6 +258,8 @@ impl Settings {
         });
         self.frequency_ranges
             .sort_by(|a, b| a.min.total_cmp(&b.min));
+        // There is never a bar for more ranges than this.
+        self.frequency_ranges.truncate(256);
         if self.frequency_ranges.is_empty() {
             self.frequency_ranges = defaults.frequency_ranges;
         }

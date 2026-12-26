@@ -1,6 +1,4 @@
 use super::{FrequencyRange, FrequencyScale, Mode, Settings};
-use rustfft::{Fft, FftPlanner, num_complex::Complex32};
-use std::{f32::consts::TAU, sync::Arc};
 
 const MAX_BARS: usize = 256;
 const NYQUIST_HZ: f32 = 22_050.0;
@@ -30,34 +28,12 @@ pub(super) struct Signal {
     previous_bass: f32,
     bass_average: f32,
     beat_age: Option<f32>,
-    fft: Option<AnalysisFft>,
 }
 
 impl Signal {
-    pub fn clear(&mut self) {
-        self.frame = Frame::default();
-        self.previous_bass = 0.0;
-        self.bass_average = 0.0;
-        self.beat_age = None;
-    }
-
+    /// Moves the levels towards what is playing. Empty input counts as silence.
     pub fn update(&mut self, settings: &Settings, spectrum: &[f32], waveform: &[f32], dt: f32) {
-        let waveform = &waveform[waveform.len().saturating_sub(settings.fft_size)..];
-        let spectrum = if !waveform.is_empty() && spectrum.len() != settings.fft_size / 2 {
-            if self
-                .fft
-                .as_ref()
-                .is_none_or(|fft| fft.input.len() != settings.fft_size)
-            {
-                self.fft = Some(AnalysisFft::new(settings.fft_size));
-            }
-            self.fft.as_mut().unwrap().spectrum(waveform)
-        } else {
-            spectrum
-        };
-        let rms = power(waveform);
         let gain = settings.sensitivity;
-        let energy = (rms * gain).min(1.0);
         let bass = band(
             spectrum,
             &FrequencyRange {
@@ -98,7 +74,7 @@ impl Signal {
                 }
             }
             Mode::Waveform => {}
-            Mode::Energy => targets[..bands].fill(energy / gain),
+            Mode::Energy => targets[..bands].fill(power(waveform)),
         }
 
         let trace_len = waveform.len().min(1024);
@@ -123,9 +99,10 @@ impl Signal {
                 level.min(1.0)
             };
             let trace = if settings.mode == Mode::Waveform {
-                let sample = trace_start + index * trace_len.saturating_sub(1) / (bands - 1).max(1);
-                (sample_value(waveform.get(sample).copied().unwrap_or_default()) * gain)
-                    .clamp(-1.0, 1.0)
+                // Averaging what a point covers keeps higher frequencies from flickering.
+                let start = trace_start + index * trace_len / bands;
+                let end = trace_start + ((index + 1) * trace_len / bands);
+                (average(waveform, start, end) * gain).clamp(-1.0, 1.0)
             } else {
                 target
             };
@@ -133,6 +110,9 @@ impl Signal {
             smooth(&mut self.frame.bars[i], target, dt, duration);
             smooth(&mut self.frame.trace[i], trace, dt, duration);
         }
+        // Bars that a higher count adds later rise from the baseline.
+        self.frame.bars[count..].fill(0.0);
+        self.frame.trace[count..].fill(0.0);
     }
 }
 
@@ -142,6 +122,13 @@ fn sample_value(value: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+/// The mean of at least one sample.
+fn average(samples: &[f32], start: usize, end: usize) -> f32 {
+    let end = end.max(start + 1).min(samples.len());
+    let samples = samples.get(start..end).unwrap_or_default();
+    samples.iter().copied().map(sample_value).sum::<f32>() / samples.len().max(1) as f32
 }
 
 fn power(samples: &[f32]) -> f32 {
@@ -225,41 +212,11 @@ fn band(spectrum: &[f32], range: &FrequencyRange, log: bool, index: usize, count
     let center = (start + end) * 0.5;
     let left = center.floor() as usize;
     let narrow = amplitude(left) + (amplitude(left + 1) - amplitude(left)) * center.fract();
-    (narrow + (wide - narrow) * (end - start - 1.0).clamp(0.0, 1.0)).powf(0.7) * 1.35
-}
-
-struct AnalysisFft {
-    plan: Arc<dyn Fft<f32>>,
-    input: Vec<Complex32>,
-    scratch: Vec<Complex32>,
-    bins: Vec<f32>,
-}
-
-impl AnalysisFft {
-    fn new(size: usize) -> Self {
-        let plan = FftPlanner::new().plan_fft_forward(size);
-        Self {
-            input: vec![Complex32::ZERO; size],
-            scratch: vec![Complex32::ZERO; plan.get_inplace_scratch_len()],
-            bins: vec![0.0; size / 2],
-            plan,
-        }
-    }
-
-    fn spectrum(&mut self, waveform: &[f32]) -> &[f32] {
-        let count = waveform.len();
-        for (i, (&sample, bin)) in waveform.iter().zip(&mut self.input).enumerate() {
-            let hann = 0.5 - 0.5 * (TAU * i as f32 / count as f32).cos();
-            *bin = Complex32::new(sample_value(sample) * hann, 0.0);
-        }
-        self.input[count..].fill(Complex32::ZERO);
-        self.plan
-            .process_with_scratch(&mut self.input, &mut self.scratch);
-        for (bin, frequency) in self.bins.iter_mut().zip(&self.input) {
-            *bin = (frequency.norm() * (4.0 / count as f32)).min(1.0);
-        }
-        &self.bins
-    }
+    let level = narrow + (wide - narrow) * (end - start - 1.0).clamp(0.0, 1.0);
+    // Music gets quieter by some 3 dB per octave above the bass, which would leave the treble
+    // half of the display flat.
+    let tilt = (center * bin_hz / 500.0).max(1.0).sqrt();
+    (level * tilt).powf(0.7) * 1.35
 }
 
 #[cfg(test)]
@@ -289,8 +246,6 @@ mod tests {
             &signal.frame.trace[..9],
             &[0.7, 0.4, 0.1, -0.2, -0.8, -0.2, 0.1, 0.4, 0.7]
         );
-        signal.clear();
-        assert_eq!(signal.frame.trace, [0.0; MAX_BARS]);
     }
 
     #[test]
@@ -317,17 +272,90 @@ mod tests {
     }
 
     #[test]
-    fn resized_fft_preserves_tone_frequency() {
-        let waveform: Vec<_> = (0..256)
-            .map(|i| (TAU * 16.0 * i as f32 / 256.0).sin())
-            .collect();
-        let mut fft = AnalysisFft::new(1024);
-        let spectrum = fft.spectrum(&waveform);
-        let peak = spectrum
-            .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| a.total_cmp(b));
-        assert_eq!(peak.map(|(index, _)| index), Some(64));
+    fn every_band_layout_finds_a_tone_and_stays_in_range() {
+        for bins in [128, 1024, 4096] {
+            for bars in [8, 9, 256] {
+                for (scale, _) in FrequencyScale::ALL {
+                    for min in [20.0, 5000.0, 22_000.0] {
+                        let range = FrequencyRange {
+                            min,
+                            max: NYQUIST_HZ,
+                        };
+                        let mut settings = Settings {
+                            frequency_scale: *scale,
+                            frequency_ranges: vec![range],
+                            ..Settings::default()
+                        };
+                        settings.sanitize();
+                        let mut output = vec![0.0; bars];
+                        map_ranges(&vec![1.0; bins], &settings, &mut output);
+                        assert!(output.iter().all(|v| v.is_finite() && *v >= 1.0));
+                        map_ranges(&vec![0.0; bins], &settings, &mut output);
+                        assert!(output.iter().all(|v| *v == 0.0));
+                        map_ranges(&vec![f32::NAN; bins], &settings, &mut output);
+                        assert!(output.iter().all(|v| *v == 0.0));
+                        map_ranges(&[], &settings, &mut output);
+                        assert!(output.iter().all(|v| *v == 0.0));
+                    }
+                }
+            }
+        }
+        for (scale, _) in FrequencyScale::ALL {
+            let settings = Settings {
+                frequency_scale: *scale,
+                ..Settings::default()
+            };
+            let peak = |hz: f32| {
+                let mut spectrum = [0.0; 1024];
+                spectrum[(hz / NYQUIST_HZ * 1024.0).round() as usize] = 0.5;
+                let mut output = [0.0; 64];
+                map_ranges(&spectrum, &settings, &mut output);
+                (0..64).max_by(|&a, &b| output[a].total_cmp(&output[b]))
+            };
+            let peaks = [60.0, 1000.0, 4000.0, 15_900.0].map(peak);
+            assert!(peaks.is_sorted() && peaks[3] == Some(63), "{peaks:?}");
+        }
+    }
+
+    #[test]
+    fn levels_do_not_depend_on_the_frame_rate_and_silence_settles() {
+        let settings = Settings::default();
+        let after = |fps: usize, seconds: f32| {
+            let mut signal = Signal::default();
+            let dt = 1.0 / fps as f32;
+            for _ in 0..fps / 10 {
+                signal.update(&settings, &[0.2; 1024], &[0.2; 2048], dt);
+            }
+            for _ in 0..(fps as f32 * seconds) as usize {
+                signal.update(&settings, &[], &[], dt);
+            }
+            signal.frame
+        };
+        for seconds in [0.0, 0.1] {
+            let (slow, fast) = (after(30, seconds), after(240, seconds));
+            for (a, b) in slow.bars.iter().zip(&fast.bars) {
+                assert!((a - b).abs() < 0.001, "{a} {b}");
+            }
+            assert!(fast.bars[0] > 0.01);
+        }
+        let rest = after(60, 1.0);
+        assert!(rest.bars.iter().chain(&rest.trace).all(|v| v.abs() < 0.001));
+        assert_eq!((rest.beat, rest.bass), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_smaller_bar_count_leaves_no_stale_bars_behind() {
+        let mut signal = Signal::default();
+        let mut settings = Settings {
+            bar_count: 256,
+            ..Settings::default()
+        };
+        signal.update(&settings, &[0.5; 1024], &[], 1.0);
+        assert!(signal.frame.bars[255] > 0.0);
+        settings.bar_count = 8;
+        signal.update(&settings, &[0.5; 1024], &[], 1.0);
+        assert!(signal.frame.bars[7] > 0.0);
+        assert!(signal.frame.bars[8..].iter().all(|v| *v == 0.0));
     }
 
     #[test]
