@@ -47,6 +47,7 @@ npm run benchmark
 - `--library` skips the user's preferences and disables system media and Discord integrations. Use `--cache-dir` to isolate the index too. `--mute` uses libmpv's null audio output.
 - `npm run dev:test -- --headless --mute` reuses the isolated library, including any locally added test tracks. The environment generator, end-to-end suite and script tests rebuild the fixture and discard additions.
 - `npm run test:e2e` runs the Rust suite with the generated fixture, muted playback and GPUI's offscreen renderer. A Vulkan adapter is needed on Linux. The release workflow shows how to select Mesa software Vulkan.
+- To see a UI change in many states at once, list the shots in a file, one `name WIDTHxHEIGHT token...` per line, and run `OSU_SHOTS=/path/to/shots cargo test app::gallery -- --ignored`. PNGs are written to `test-results/gallery`. `apply` in [gallery.rs](native/app/gallery.rs) defines the tokens, such as `song=1`, `settings` or `zoom=1.5`.
 - `npm run test:scripts` rebuilds the fixture and checks its Realm data and media, the track importer and the osu!lazer path handling. It needs FFmpeg and ffprobe.
 - `npm run benchmark` measures nine new release processes with fresh and saved indexes for each synthetic library. The filesystem cache remains warm. Pass alternate sizes with `npm run benchmark -- 3000 25000`. The synthetic data models single-difficulty sets and does not reproduce the I/O cost of reading a real library's video offsets.
 
