@@ -1,13 +1,14 @@
 pub(crate) use crate::player::VideoView;
 use crate::player::{Player, Snapshot};
-use gpui::RenderImage;
+use gpui::{ImageId, RenderImage};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
+#[derive(PartialEq)]
 pub(crate) enum Command {
     Load {
         generation: u64,
@@ -45,7 +46,8 @@ pub(crate) struct View {
     pub fft_size: usize,
 }
 
-#[derive(Default)]
+/// What the worker has yet to do. Only the newest command of each kind counts.
+#[derive(Default, PartialEq)]
 struct Pending {
     transport: Option<Command>,
     video: Option<(Option<PathBuf>, f64)>,
@@ -56,39 +58,51 @@ struct Pending {
     closed: bool,
 }
 
+impl Pending {
+    fn push(&mut self, command: Command) {
+        // Commands that follow a load the worker hasn't started yet become part of it.
+        match (command, &mut self.transport) {
+            (command @ (Command::Load { .. } | Command::Stop), transport) => {
+                *transport = Some(command);
+                self.video = None;
+                self.pause = None;
+                self.seek = None;
+            }
+            (Command::Seek(seconds), _) if !seconds.is_finite() => {}
+            (Command::Volume(volume), _) if !volume.is_finite() => {}
+            (
+                Command::Video { path, offset },
+                Some(Command::Load {
+                    video, offset: old, ..
+                }),
+            ) => {
+                *video = path;
+                *old = offset;
+            }
+            (Command::Pause(pause), Some(Command::Load { paused, .. })) => *paused = pause,
+            (Command::Seek(seconds), Some(Command::Load { start, .. })) => *start = seconds,
+            (Command::Video { path, offset }, _) => self.video = Some((path, offset)),
+            (Command::Pause(paused), _) => self.pause = Some(paused),
+            (Command::Seek(seconds), _) => self.seek = Some(seconds),
+            (Command::Volume(volume), _) => self.volume = Some(volume),
+            (Command::View(view), _) => self.view = Some(view),
+        }
+    }
+}
+
+/// Every change leaves the mailbox valid, so a panic elsewhere must not spread to the UI thread.
+fn lock(mailbox: &Mutex<Pending>) -> MutexGuard<'_, Pending> {
+    mailbox.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub struct Engine {
-    pending: Arc<Mutex<Pending>>,
+    mailbox: Arc<Mutex<Pending>>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Engine {
     pub(crate) fn send(&self, command: Command) {
-        let mut pending = self.pending.lock().unwrap();
-        match command {
-            Command::Load { .. } | Command::Stop => {
-                pending.transport = Some(command);
-                pending.video = None;
-                pending.pause = None;
-                pending.seek = None;
-            }
-            Command::Video { path, offset } => {
-                if let Some(Command::Load {
-                    video, offset: old, ..
-                }) = &mut pending.transport
-                {
-                    *video = path;
-                    *old = offset;
-                } else {
-                    pending.video = Some((path, offset));
-                }
-            }
-            Command::Pause(paused) => pending.pause = Some(paused),
-            Command::Seek(seconds) if seconds.is_finite() => pending.seek = Some(seconds),
-            Command::Volume(volume) if volume.is_finite() => pending.volume = Some(volume),
-            Command::Seek(_) | Command::Volume(_) => return,
-            Command::View(view) => pending.view = Some(view),
-        }
-        drop(pending);
+        lock(&self.mailbox).push(command);
         if let Some(worker) = &self.worker {
             worker.thread().unpark();
         }
@@ -97,10 +111,7 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .closed = true;
+        lock(&self.mailbox).closed = true;
         if let Some(worker) = self.worker.take() {
             worker.thread().unpark();
             let _ = worker.join();
@@ -109,228 +120,310 @@ impl Drop for Engine {
 }
 
 pub fn start(muted: bool) -> (Engine, async_channel::Receiver<Update>) {
-    let pending = Arc::new(Mutex::new(Pending::default()));
-    let inbox = pending.clone();
+    let mailbox = Arc::new(Mutex::new(Pending::default()));
+    let inbox = mailbox.clone();
     let (sender, receiver) = async_channel::bounded(1);
-    let drain = receiver.clone();
-    let worker = thread::spawn(move || run(muted, inbox, sender, drain));
+    let outbox = Outbox {
+        sender,
+        unread: receiver.clone(),
+        last: None,
+    };
+    let worker = thread::spawn(move || run(muted, &inbox, outbox));
     (
         Engine {
-            pending,
+            mailbox,
             worker: Some(worker),
         },
         receiver,
     )
 }
 
-fn run(
-    muted: bool,
-    inbox: Arc<Mutex<Pending>>,
-    sender: async_channel::Sender<Update>,
-    drain: async_channel::Receiver<Update>,
-) {
-    let mut player = Player::new(muted).map_err(|error| format!("{error:#}"));
-    let mut generation = 0;
-    let mut active = false;
-    let mut view = View::default();
-    let mut frame = None;
-    let mut previous = None;
-    let mut last_tick = None::<Instant>;
-    let mut idle = true;
-
-    loop {
-        let pending = std::mem::take(&mut *inbox.lock().unwrap());
-        if pending.closed || sender.is_closed() || sender.receiver_count() == 1 {
-            return;
-        }
-        let changed = pending.transport.is_some()
-            || pending.video.is_some()
-            || pending.seek.is_some()
-            || pending.pause.is_some()
-            || pending.volume.is_some()
-            || pending.view.is_some();
-        let interval = Duration::from_millis(if idle { 4 } else { 16 });
-        if !changed {
-            let remaining = last_tick.map_or(Duration::ZERO, |tick| {
-                interval.saturating_sub(tick.elapsed())
-            });
-            if !remaining.is_zero() {
-                thread::park_timeout(remaining);
-                continue;
-            }
-        }
-        last_tick = Some(Instant::now());
-
-        let view_changed = if let Some(next) = pending.view {
-            let changed = next != view;
-            view = next;
-            changed
-        } else {
-            false
-        };
+fn run(muted: bool, inbox: &Mutex<Pending>, mut outbox: Outbox) {
+    let mut worker = Worker::new(muted);
+    let mut due = Instant::now();
+    while let Some(pending) = next(inbox, &outbox, due) {
+        let tick = Instant::now();
+        let commanded = pending != Pending::default();
         if pending.transport.is_some() {
-            frame = None;
-            previous = None;
-            let _ = drain.try_recv();
+            outbox.discard_unread();
         }
-
-        let mut state = Snapshot {
-            paused: true,
-            ..Snapshot::default()
-        };
-        let mut visible = false;
-        let mut spectrum = Vec::new();
-        let mut waveform = Vec::new();
-        match &mut player {
-            Ok(player) => {
-                if let Some(volume) = pending.volume {
-                    player.set_volume(volume);
-                }
-                match pending.transport {
-                    Some(Command::Load {
-                        generation: next,
-                        audio,
-                        video,
-                        offset,
-                        start,
-                        paused,
-                    }) => {
-                        generation = next;
-                        let result = player.load_paused(
-                            &audio,
-                            video.as_deref(),
-                            offset,
-                            pending.seek.unwrap_or(start),
-                            pending.pause.unwrap_or(paused),
-                        );
-                        active = result.is_ok();
-                        state.error = result.err().map(|error| format!("{error:#}"));
-                    }
-                    Some(Command::Stop) => {
-                        player.stop();
-                        active = false;
-                    }
-                    _ => {
-                        if let Some(seek) = pending.seek {
-                            player.seek(seek);
-                        }
-                        if let Some(paused) = pending.pause {
-                            player.set_paused(paused);
-                        }
-                    }
-                }
-                if view_changed && view.fft_size == 0 {
-                    player.clear_analysis();
-                }
-                if active {
-                    if let Some((path, offset)) = pending.video {
-                        frame = None;
-                        player.set_video(path.as_deref(), offset);
-                    }
-                    state = player.tick();
-                    let rendered = player.video_frame(view.video);
-                    visible =
-                        view.video.width != 0 && view.video.height != 0 && player.video_visible();
-                    if !visible {
-                        frame = None;
-                    } else if rendered.is_some() {
-                        frame = rendered;
-                    }
-                    if view.fft_size > 0 && !state.paused {
-                        (spectrum, waveform) = player.signals(view.fft_size);
-                    }
-                }
-            }
-            Err(error) => {
-                if let Some(Command::Load {
-                    generation: next, ..
-                }) = pending.transport
-                {
-                    generation = next;
-                }
-                if previous.is_none() {
-                    state.error = Some(error.clone());
-                }
-            }
-        }
-
-        idle = !active || state.paused;
-        let frame_id = frame.as_ref().map(|image| Arc::as_ptr(image) as usize);
-        let mut steady_state = state.clone();
-        steady_state.ended = false;
-        steady_state.error = None;
-        let current = (steady_state, visible, frame_id);
-        if changed
-            || !idle
-            || state.ended
-            || state.error.is_some()
-            || previous.as_ref() != Some(&current)
-        {
-            previous = Some(current);
-            publish(
-                &sender,
-                &drain,
-                Update {
-                    generation,
-                    state,
-                    visible,
-                    frame: frame.clone(),
-                    spectrum,
-                    waveform,
-                },
-            );
-        }
-        if idle {
+        worker.apply(pending);
+        let update = worker.update();
+        let playing = !update.state.paused;
+        outbox.publish(update, commanded || playing);
+        due = tick + Duration::from_millis(if playing { 16 } else { 4 });
+        if !playing {
             // Commands and libmpv callbacks wake us immediately for seeks and paused previews.
             thread::park_timeout(Duration::from_secs(1));
         }
     }
 }
 
-fn publish(
-    sender: &async_channel::Sender<Update>,
-    drain: &async_channel::Receiver<Update>,
-    update: Update,
-) {
-    if let Err(async_channel::TrySendError::Full(mut update)) = sender.try_send(update) {
-        if let Ok(old) = drain.try_recv() {
-            // Keep one-shot events when the UI has yet to consume them.
-            update.state.ended |= old.state.ended;
-            update.state.error = update.state.error.or(old.state.error);
+/// Waits for commands or the next tick, whichever comes first. Returns None once nobody listens.
+fn next(inbox: &Mutex<Pending>, outbox: &Outbox, due: Instant) -> Option<Pending> {
+    loop {
+        let pending = std::mem::take(&mut *lock(inbox));
+        if pending.closed || outbox.abandoned() {
+            return None;
         }
-        let _ = sender.try_send(update);
+        let remaining = due.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || pending != Pending::default() {
+            return Some(pending);
+        }
+        thread::park_timeout(remaining);
+    }
+}
+
+/// The player and what the window last asked to see of it.
+struct Worker {
+    player: Player,
+    generation: u64,
+    view: View,
+    frame: Option<Arc<RenderImage>>,
+}
+
+impl Worker {
+    fn new(muted: bool) -> Self {
+        Self {
+            player: Player::new(muted),
+            generation: 0,
+            view: View::default(),
+            frame: None,
+        }
+    }
+
+    fn apply(&mut self, pending: Pending) {
+        let player = &mut self.player;
+        if let Some(volume) = pending.volume {
+            player.set_volume(volume);
+        }
+        if let Some(view) = pending.view {
+            if view.fft_size == 0 {
+                player.clear_analysis();
+            }
+            self.view = view;
+        }
+        if pending.transport.is_some() || pending.video.is_some() {
+            self.frame = None;
+        }
+        match pending.transport {
+            Some(Command::Load {
+                generation,
+                audio,
+                video,
+                offset,
+                start,
+                paused,
+            }) => {
+                self.generation = generation;
+                player.load(&audio, video.as_deref(), offset, start, paused);
+            }
+            Some(Command::Stop) => player.stop(),
+            _ => {}
+        }
+        if let Some(seconds) = pending.seek {
+            player.seek(seconds);
+        }
+        if let Some(paused) = pending.pause {
+            player.set_paused(paused);
+        }
+        if let Some((path, offset)) = pending.video {
+            player.set_video(path.as_deref(), offset);
+        }
+    }
+
+    fn update(&mut self) -> Update {
+        let state = self.player.tick();
+        let view = self.view.video;
+        let rendered = self.player.video_frame(view);
+        let visible = view.width != 0 && view.height != 0 && self.player.video_visible();
+        if !visible {
+            self.frame = None;
+        } else if rendered.is_some() {
+            self.frame = rendered;
+        }
+        let (spectrum, waveform) = if self.view.fft_size > 0 && !state.paused {
+            self.player.signals(self.view.fft_size)
+        } else {
+            Default::default()
+        };
+        Update {
+            generation: self.generation,
+            state,
+            visible,
+            frame: self.frame.clone(),
+            spectrum,
+            waveform,
+        }
+    }
+}
+
+/// Holds at most the newest update, so a busy window never falls behind.
+struct Outbox {
+    sender: async_channel::Sender<Update>,
+    unread: async_channel::Receiver<Update>,
+    // What the window shows, to stay silent while nothing changes.
+    last: Option<(Snapshot, bool, Option<ImageId>)>,
+}
+
+impl Outbox {
+    fn abandoned(&self) -> bool {
+        // One receiver is our own.
+        self.sender.is_closed() || self.sender.receiver_count() == 1
+    }
+
+    /// An update about the previous song must not end or fail the next one.
+    fn discard_unread(&self) {
+        let _ = self.unread.try_recv();
+    }
+
+    fn publish(&mut self, update: Update, always: bool) {
+        let event = update.state.ended || update.state.error.is_some();
+        let steady = Snapshot {
+            ended: false,
+            error: None,
+            ..update.state
+        };
+        let current = (
+            steady,
+            update.visible,
+            update.frame.as_ref().map(|frame| frame.id),
+        );
+        if !always && !event && self.last.as_ref() == Some(&current) {
+            return;
+        }
+        self.last = Some(current);
+        if let Err(async_channel::TrySendError::Full(mut update)) = self.sender.try_send(update) {
+            if let Ok(old) = self.unread.try_recv() {
+                // Keep one-shot events when the UI has yet to consume them.
+                update.state.ended |= old.state.ended;
+                let newer = std::mem::replace(&mut update.state.error, old.state.error);
+                if let Some(error) = newer {
+                    error.report(&mut update.state.error);
+                }
+            }
+            let _ = self.sender.try_send(update);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player::PlaybackError;
+
+    fn update(position: f64) -> Update {
+        Update {
+            generation: 1,
+            state: Snapshot {
+                position,
+                ..Snapshot::default()
+            },
+            visible: false,
+            frame: None,
+            spectrum: Vec::new(),
+            waveform: Vec::new(),
+        }
+    }
+
+    fn outbox() -> Outbox {
+        let (sender, unread) = async_channel::bounded(1);
+        Outbox {
+            sender,
+            unread,
+            last: None,
+        }
+    }
 
     #[test]
-    fn latest_update_keeps_unread_end_event() {
-        let (tx, rx) = async_channel::bounded(1);
-        for position in [1.0, 2.0, 3.0] {
-            publish(
-                &tx,
-                &rx,
-                Update {
-                    generation: 1,
-                    state: Snapshot {
-                        position,
-                        ended: position == 1.0,
-                        ..Snapshot::default()
-                    },
-                    visible: false,
-                    frame: None,
-                    spectrum: Vec::new(),
-                    waveform: Vec::new(),
-                },
-            );
+    fn latest_update_keeps_unread_events() {
+        let error = |message: &str, fatal| {
+            Some(PlaybackError {
+                message: message.into(),
+                fatal,
+            })
+        };
+        let mut outbox = outbox();
+        let mut first = update(1.0);
+        first.state.ended = true;
+        first.state.error = error("audio", true);
+        let mut second = update(2.0);
+        second.state.error = error("video", false);
+        for update in [first, second, update(3.0)] {
+            outbox.publish(update, true);
         }
-        let update = rx.try_recv().unwrap();
-        assert_eq!(update.state.position, 3.0);
-        assert!(update.state.ended);
-        assert!(rx.is_empty());
+        let state = outbox.unread.try_recv().unwrap().state;
+        assert_eq!(state.position, 3.0);
+        assert!(state.ended);
+        assert_eq!(state.error, error("audio", true));
+        assert!(outbox.unread.is_empty());
+    }
+
+    #[test]
+    fn only_changes_and_events_are_published_while_idle() {
+        let mut outbox = outbox();
+        let mut published = |update| {
+            outbox.publish(update, false);
+            outbox.unread.try_recv().is_ok()
+        };
+        assert!(published(update(1.0)));
+        assert!(!published(update(1.0)));
+        let mut ended = update(1.0);
+        ended.state.ended = true;
+        assert!(published(ended));
+        assert!(!published(update(1.0)));
+        assert!(published(update(2.0)));
+    }
+
+    fn load(generation: u64) -> Command {
+        Command::Load {
+            generation,
+            audio: "audio".into(),
+            video: Some("video".into()),
+            offset: 1.0,
+            start: 2.0,
+            paused: false,
+        }
+    }
+
+    #[test]
+    fn commands_amend_a_load_that_has_not_started() {
+        let mut pending = Pending::default();
+        pending.push(Command::Seek(50.0));
+        pending.push(Command::Volume(0.5));
+        pending.push(load(7));
+        pending.push(Command::Seek(f64::NAN));
+        pending.push(Command::Seek(9.0));
+        pending.push(Command::Pause(true));
+        pending.push(Command::Video {
+            path: None,
+            offset: 3.0,
+        });
+        let expected = Pending {
+            transport: Some(Command::Load {
+                generation: 7,
+                audio: "audio".into(),
+                video: None,
+                offset: 3.0,
+                start: 9.0,
+                paused: true,
+            }),
+            volume: Some(0.5),
+            ..Pending::default()
+        };
+        assert!(pending == expected);
+        // Nothing meant for the abandoned song may reach the next one.
+        pending.push(Command::Stop);
+        pending.push(Command::Pause(false));
+        pending.push(load(8));
+        assert!(
+            pending
+                == Pending {
+                    transport: Some(load(8)),
+                    volume: Some(0.5),
+                    ..Pending::default()
+                }
+        );
     }
 
     #[test]

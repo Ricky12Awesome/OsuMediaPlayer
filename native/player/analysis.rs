@@ -1,4 +1,4 @@
-use super::ffi::{Api, Mpv, PlaybackEvent, number};
+use super::ffi::{Mpv, PlaybackEvent, number};
 use anyhow::Result;
 use rustfft::{Fft, FftPlanner, num_complex::Complex32};
 use std::{
@@ -33,7 +33,7 @@ pub(super) struct Analysis {
 }
 
 impl Analysis {
-    pub fn new(api: Arc<Api>, source: &Path, size: usize) -> Result<Self> {
+    pub fn new(source: &Path, size: usize) -> Result<Self> {
         anyhow::ensure!(
             matches!(size, 256 | 512 | 1024 | 2048 | 4096 | 8192),
             "Invalid analysis window"
@@ -42,19 +42,16 @@ impl Analysis {
         let scratch = tempfile::tempdir()?;
         let pcm = scratch.path().join("samples.pcm");
         let output = CString::new(pcm.as_os_str().as_encoded_bytes())?;
-        let decoder = Mpv::new(
-            api,
-            &[
-                (c"ao", c"pcm"),
-                (c"ao-pcm-file", &output),
-                (c"ao-pcm-waveheader", c"no"),
-                (c"audio-format", c"s16"),
-                (c"audio-samplerate", c"44100"),
-                (c"audio-channels", c"mono"),
-                (c"vid", c"no"),
-                (c"length", &number(WINDOW_SECONDS)),
-            ],
-        )?;
+        let decoder = Mpv::new(&[
+            (c"ao", c"pcm"),
+            (c"ao-pcm-file", &output),
+            (c"ao-pcm-waveheader", c"no"),
+            (c"audio-format", c"s16"),
+            (c"audio-samplerate", c"44100"),
+            (c"audio-channels", c"mono"),
+            (c"vid", c"no"),
+            (c"length", &number(WINDOW_SECONDS)),
+        ])?;
         let fft = FftPlanner::new().plan_fft_forward(size);
         Ok(Self {
             _scratch: scratch,
@@ -112,7 +109,7 @@ impl Analysis {
                     }
                 }
                 PlaybackEvent::Error(error) => anyhow::bail!("{error}"),
-                PlaybackEvent::Loaded => {}
+                PlaybackEvent::Loaded | PlaybackEvent::Restarted => {}
             }
         }
         let Some(start) = self.start.filter(|&start| covers(start)) else {
