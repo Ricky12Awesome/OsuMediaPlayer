@@ -42,8 +42,12 @@ pub struct BeatmapSearchData {
     pub user_tags: Vec<String>,
 }
 
+pub(crate) fn valid_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub fn media_path(root: &Path, hash: &str) -> Option<PathBuf> {
-    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| {
+    valid_hash(hash).then(|| {
         root.join("files")
             .join(&hash[..1])
             .join(&hash[..2])

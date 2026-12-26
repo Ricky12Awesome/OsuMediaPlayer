@@ -1,55 +1,74 @@
-use super::{Progress, check_cancel, media_path};
-use crate::model::{BeatmapSearchData, Library, RealmOrder, Song};
-use crate::query::compare_names;
+use super::Progress;
+use crate::{
+    model::{BeatmapSearchData, Library, RealmOrder, Song, media_path, valid_hash},
+    query::compare_names,
+};
 use anyhow::{Context, Result, bail, ensure};
 use bincode::Options as _;
-use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use serde::Deserialize;
 use std::{
     borrow::Cow,
     collections::HashMap,
     ffi::{CString, c_char, c_int, c_void},
-    fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, BufWriter, Read, Write},
+    fs::File,
+    io::{BufRead, BufReader, Read},
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::Path,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use unicode_normalization::UnicodeNormalization;
 
 type Callback = unsafe extern "C" fn(*mut c_void, c_int, *const c_char, usize) -> c_int;
 
 unsafe extern "C" {
-    fn osu_realm_read(path: *const c_char, emit: Callback, context: *mut c_void) -> c_int;
+    fn osu_realm_read(path: *const c_char, emit: Callback, context: *mut c_void);
 }
 
-#[derive(Deserialize)]
-struct Collection {
-    name: String,
-    hashes: Vec<String>,
-}
+// Kinds of records, in the order of `Kind` in reader.cpp.
+const COLLECTIONS: c_int = 0;
+const SET: c_int = 1;
+const MAP: c_int = 2;
+const PULSE: c_int = 3;
+const ERROR: c_int = 4;
 
 #[derive(Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-struct RawSet {
+struct Collection<'a> {
+    #[serde(borrow)]
+    name: &'a str,
+    hashes: Vec<&'a str>,
+}
+
+// The skipped fields index `files` once a set has been decoded.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Default, serde::Serialize))]
+struct Set {
     key: i64,
     online_id: i64,
     added: i64,
     submitted: i64,
     ranked: i64,
-    references: usize,
+    remaining: usize,
     files: Vec<Asset>,
+    #[serde(skip)]
+    names: HashMap<String, usize>,
+    #[serde(skip)]
+    directories: HashMap<String, String>,
+    #[serde(skip)]
+    videos: Vec<usize>,
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
+#[cfg_attr(test, derive(serde::Serialize))]
 struct Asset {
     name: String,
     hash: String,
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(test, derive(Default, Serialize))]
+#[cfg_attr(test, derive(Default, serde::Serialize))]
 struct Beatmap<'a> {
     set: i64,
     hash: &'a str,
@@ -73,62 +92,31 @@ struct Beatmap<'a> {
     played: i64,
 }
 
-struct Set {
-    online_id: i64,
-    added: i64,
-    submitted: i64,
-    ranked: i64,
-    remaining: usize,
-    assets: Vec<Asset>,
-    names: HashMap<String, usize>,
-    directories: HashMap<String, String>,
-    videos: Vec<usize>,
-}
-
-impl From<RawSet> for Set {
-    fn from(raw: RawSet) -> Self {
-        let mut set = Self {
-            online_id: raw.online_id,
-            added: raw.added,
-            submitted: raw.submitted,
-            ranked: raw.ranked,
-            remaining: raw.references,
-            assets: Vec::new(),
-            names: HashMap::new(),
-            directories: HashMap::new(),
-            videos: Vec::new(),
-        };
-        for mut asset in raw.files {
+impl Set {
+    fn index_files(&mut self) {
+        for mut asset in std::mem::take(&mut self.files) {
             if asset.name.is_empty() || !valid_hash(&asset.hash) {
                 continue;
             }
             asset.hash.make_ascii_lowercase();
-            let key = filename_key(&asset.name);
+            let key = filename_key(&asset.name).into_owned();
             if key.ends_with(".osu") {
-                set.directories
+                self.directories
                     .insert(asset.hash.clone(), directory(&key).into());
             }
-            let index = set
-                .names
-                .entry(key.into_owned())
-                .or_insert(set.assets.len());
-            if *index == set.assets.len() {
-                set.assets.push(asset);
+            // The last file with a name replaces earlier ones.
+            let index = *self.names.entry(key).or_insert(self.files.len());
+            if index == self.files.len() {
+                self.files.push(asset);
             } else {
-                set.assets[*index] = asset;
+                self.files[index] = asset;
             }
         }
-        set.videos.extend(
-            set.assets
-                .iter()
-                .enumerate()
-                .filter_map(|(index, asset)| is_video(&asset.name).then_some(index)),
-        );
-        set
+        self.videos = (0..self.files.len())
+            .filter(|&index| is_video(&self.files[index].name))
+            .collect();
     }
-}
 
-impl Set {
     fn asset(&self, directory: &str, name: &str) -> Option<&Asset> {
         let index = if directory == "." && !name.is_empty() && !name.starts_with(['/', '\\']) {
             self.names.get(filename_key(name).as_ref())
@@ -137,11 +125,11 @@ impl Set {
                 .get(filename_key(&format!("{directory}/{name}")).as_ref())
                 .or_else(|| self.names.get(filename_key(name).as_ref()))
         };
-        index.map(|&index| &self.assets[index])
+        index.map(|&index| &self.files[index])
     }
 
     fn fallback_video(&self, dir: &str) -> Option<&Asset> {
-        let videos = || self.videos.iter().map(|&index| &self.assets[index]);
+        let videos = || self.videos.iter().map(|&index| &self.files[index]);
         videos()
             .find(|asset| directory(&filename_key(&asset.name)) == dir)
             .or_else(|| {
@@ -160,57 +148,63 @@ struct Reader<'a> {
     root: &'a Path,
     cancel: &'a AtomicBool,
     progress: &'a Progress<'a>,
-    records: usize,
     sets: HashMap<i64, Set>,
     collections: HashMap<String, Vec<(String, usize)>>,
-    pending_collections: Vec<Collection>,
     collection_names: Vec<String>,
     indices: HashMap<String, usize>,
     songs: Vec<Arc<Song>>,
-    events: HashMap<String, Option<(String, f64)>>,
-    error: Option<anyhow::Error>,
-    panic: Option<Box<dyn std::any::Any + Send>>,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn new(root: &'a Path, cancel: &'a AtomicBool, progress: &'a Progress<'a>) -> Self {
+        Self {
+            root,
+            cancel,
+            progress,
+            sets: HashMap::new(),
+            collections: HashMap::new(),
+            collection_names: Vec::new(),
+            indices: HashMap::new(),
+            songs: Vec::new(),
+        }
+    }
+
     fn record(&mut self, kind: c_int, bytes: &[u8]) -> Result<()> {
-        check_cancel(self.cancel)?;
+        ensure!(
+            !self.cancel.load(Ordering::Relaxed),
+            "Song list load cancelled"
+        );
         match kind {
-            0 => self.pending_collections.push(decode(bytes)?),
-            1 => {
-                if !self.pending_collections.is_empty() {
-                    self.index_collections();
-                }
-                let set: RawSet = decode(bytes)?;
-                self.sets.insert(set.key, set.into());
+            COLLECTIONS => self.index_collections(decode(bytes)?),
+            SET => {
+                let mut set: Set = decode(bytes)?;
+                set.index_files();
+                self.sets.insert(set.key, set);
             }
-            2 => {
-                self.records += 1;
+            MAP => {
                 let map: Beatmap<'_> = decode(bytes)?;
-                let key = map.set;
-                self.add_map(map);
-                // Backlinks can include maps without metadata, so this is an upper bound.
-                let set = self.sets.get_mut(&key).unwrap();
-                set.remaining -= 1;
-                if set.remaining == 0 {
-                    self.sets.remove(&key);
-                }
-                if self.records.is_multiple_of(256) {
-                    (self.progress)(&self.songs, &self.collection_names);
+                let mut set = self
+                    .sets
+                    .remove(&map.set)
+                    .context("A beatmap arrived without its set")?;
+                self.add_map(&set, &map);
+                // Maps without metadata are counted but never arrive, so this is an upper bound.
+                set.remaining = set.remaining.saturating_sub(1);
+                if set.remaining > 0 {
+                    self.sets.insert(set.key, set);
                 }
             }
-            3 => {}
-            4 => bail!("{}", String::from_utf8_lossy(bytes)),
+            PULSE => (self.progress)(&self.songs, &self.collection_names),
+            ERROR => bail!("{}", String::from_utf8_lossy(bytes)),
             _ => bail!("Invalid Realm reader record"),
         }
         Ok(())
     }
 
-    fn index_collections(&mut self) {
-        self.pending_collections
-            .sort_by(|a, b| compare_names(a.name.trim(), b.name.trim()));
+    fn index_collections(&mut self, mut collections: Vec<Collection<'_>>) {
+        collections.sort_by(|a, b| compare_names(a.name.trim(), b.name.trim()));
         let mut position = 0;
-        for collection in self.pending_collections.drain(..) {
+        for collection in collections {
             let name = collection.name.trim();
             if name.is_empty() {
                 continue;
@@ -228,8 +222,7 @@ impl Reader<'_> {
         }
     }
 
-    fn add_map(&mut self, map: Beatmap<'_>) {
-        let set = &self.sets[&map.set];
+    fn add_map(&mut self, set: &Set, map: &Beatmap<'_>) {
         let hash = ascii_lowercase(map.hash);
         let dir = set
             .directories
@@ -269,16 +262,14 @@ impl Reader<'_> {
                 ..Song::default()
             };
             if let Some(fallback) = set.fallback_video(dir) {
-                let event = self.events.entry(hash.to_string()).or_insert_with(|| {
-                    media_path(self.root, &hash).and_then(|path| read_event(&path))
-                });
+                let event = media_path(self.root, &hash).and_then(|path| read_event(&path));
                 let referenced = event.as_ref().and_then(|(name, _)| set.asset(dir, name));
                 let video = referenced
                     .filter(|asset| is_video(&asset.name))
                     .unwrap_or(fallback);
                 song.video_hash = Some(video.hash.clone());
                 song.video_name.clone_from(&video.name);
-                if let (Some(_), Some((_, offset))) = (referenced, event) {
+                if let (Some(_), Some((_, offset))) = (referenced, &event) {
                     song.video_offset = *offset;
                 }
             }
@@ -339,30 +330,27 @@ impl Reader<'_> {
     }
 }
 
+struct Call<'a> {
+    reader: Reader<'a>,
+    outcome: std::thread::Result<Result<()>>,
+}
+
 unsafe extern "C" fn receive(
     context: *mut c_void,
     kind: c_int,
     bytes: *const c_char,
     len: usize,
 ) -> c_int {
-    // The synchronous native call passes back the same exclusive Reader pointer.
-    let reader = unsafe { &mut *context.cast::<Reader<'_>>() };
+    // The synchronous native call passes back the same exclusive pointer.
+    let call = unsafe { &mut *context.cast::<Call<'_>>() };
     let bytes = if len == 0 {
         &[]
     } else {
         unsafe { std::slice::from_raw_parts(bytes.cast(), len) }
     };
-    match catch_unwind(AssertUnwindSafe(|| reader.record(kind, bytes))) {
-        Ok(Ok(())) => 1,
-        Ok(Err(error)) => {
-            reader.error = Some(error);
-            0
-        }
-        Err(panic) => {
-            reader.panic = Some(panic);
-            0
-        }
-    }
+    // A panic must not unwind through the C++ frames.
+    call.outcome = catch_unwind(AssertUnwindSafe(|| call.reader.record(kind, bytes)));
+    matches!(call.outcome, Ok(Ok(()))).into()
 }
 
 // Opening a database registers us with a running osu!, so that it keeps the data we
@@ -390,7 +378,7 @@ pub(super) fn read(
     database: &Path,
     cancel: &AtomicBool,
     progress: &Progress<'_>,
-) -> Result<(usize, Library)> {
+) -> Result<Library> {
     check_format(database).with_context(|| format!("Reading {}", database.display()))?;
     #[cfg(unix)]
     let path = {
@@ -403,38 +391,20 @@ pub(super) fn read(
             .to_str()
             .context("Realm path must be valid Unicode on Windows")?,
     )?;
-    let mut reader = Reader {
-        root,
-        cancel,
-        progress,
-        records: 0,
-        sets: HashMap::new(),
-        collections: HashMap::new(),
-        pending_collections: vec![],
-        collection_names: vec![],
-        indices: HashMap::new(),
-        songs: Vec::new(),
-        events: HashMap::new(),
-        error: None,
-        panic: None,
+    let mut call = Call {
+        reader: Reader::new(root, cancel, progress),
+        outcome: Ok(Ok(())),
     };
-    let status = unsafe {
-        osu_realm_read(
-            path.as_ptr(),
-            receive,
-            std::ptr::from_mut(&mut reader).cast(),
-        )
-    };
-    if let Some(panic) = reader.panic {
-        resume_unwind(panic);
+    unsafe {
+        osu_realm_read(path.as_ptr(), receive, std::ptr::from_mut(&mut call).cast());
     }
-    if let Some(error) = reader.error {
-        return Err(error).with_context(|| format!("Reading {}", database.display()));
-    }
-    if status != 1 {
-        bail!("Realm reader failed for {}", database.display());
-    }
-    reader.index_collections();
+    let Call {
+        mut reader,
+        outcome,
+    } = call;
+    outcome
+        .unwrap_or_else(|panic| resume_unwind(panic))
+        .with_context(|| format!("Reading {}", database.display()))?;
     for song in &mut reader.songs {
         if song.tags.len() > 1 || song.collections.len() > 1 {
             let song = Arc::make_mut(song);
@@ -442,13 +412,10 @@ pub(super) fn read(
             song.collections.sort_by(|a, b| compare_names(a, b));
         }
     }
-    Ok((
-        reader.records,
-        Library {
-            songs: reader.songs,
-            collection_names: reader.collection_names,
-        },
-    ))
+    Ok(Library {
+        songs: reader.songs,
+        collection_names: reader.collection_names,
+    })
 }
 
 fn decode<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T> {
@@ -466,10 +433,6 @@ fn push_unique(values: &mut Vec<String>, value: &str) {
     if !values.iter().any(|existing| existing == value) {
         values.push(value.into());
     }
-}
-
-fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn filename_key(filename: &str) -> Cow<'_, str> {
@@ -585,107 +548,6 @@ fn parse_event(line: &str) -> Option<(String, f64)> {
     (offset.is_finite() && !name.is_empty()).then(|| (name.into(), offset))
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
-pub(super) struct Stamp {
-    path: Vec<u8>,
-    file: [u64; 7],
-}
-
-pub(super) fn stamp(path: &Path) -> Result<Stamp> {
-    Ok(Stamp {
-        path: path.as_os_str().as_encoded_bytes().into(),
-        file: file_stamp(path).with_context(|| format!("Reading {}", path.display()))?,
-    })
-}
-
-#[cfg(unix)]
-fn file_stamp(path: &Path) -> std::io::Result<[u64; 7]> {
-    use std::os::unix::fs::MetadataExt;
-
-    let metadata = fs::metadata(path)?;
-    Ok([
-        metadata.dev(),
-        metadata.ino(),
-        metadata.len(),
-        metadata.mtime() as u64,
-        metadata.mtime_nsec() as u64,
-        metadata.ctime() as u64,
-        metadata.ctime_nsec() as u64,
-    ])
-}
-
-#[cfg(windows)]
-fn file_stamp(path: &Path) -> std::io::Result<[u64; 7]> {
-    use std::os::windows::io::AsRawHandle;
-
-    unsafe extern "C" {
-        fn osu_realm_file_stamp(handle: *mut c_void, stamp: *mut u64) -> u32;
-    }
-
-    let file = File::open(path)?;
-    let mut stamp = [0; 7];
-    // The handle stays open and the native function writes exactly seven entries.
-    let error = unsafe { osu_realm_file_stamp(file.as_raw_handle(), stamp.as_mut_ptr()) };
-    if error != 0 {
-        return Err(std::io::Error::from_raw_os_error(error as i32));
-    }
-    Ok(stamp)
-}
-
-const CACHE: &str = "realm-songs-v2.bin";
-
-pub(super) fn cache_file(dir: &Path) -> std::path::PathBuf {
-    dir.join(CACHE)
-}
-
-pub(super) fn read_cache(dir: &Path, stamp: &Stamp) -> Option<(usize, Library)> {
-    let file = File::open(cache_file(dir)).ok()?;
-    let options = bincode::DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_limit(file.metadata().ok()?.len());
-    let mut reader = BufReader::new(file);
-    let cached: Stamp = options.deserialize_from(&mut reader).ok()?;
-    if cached != *stamp {
-        return None;
-    }
-    options.deserialize_from(reader).ok()
-}
-
-pub(super) fn write_cache(
-    dir: &Path,
-    stamp: &Stamp,
-    records: usize,
-    songs: &Library,
-) -> Result<()> {
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-    fs::create_dir_all(dir)?;
-    let (path, file) = loop {
-        let temp = dir.join(format!(
-            ".{CACHE}.{}.{}",
-            std::process::id(),
-            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-        ));
-        match OpenOptions::new().write(true).create_new(true).open(&temp) {
-            Ok(file) => break (temp, file),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
-        }
-    };
-    let result = (|| -> Result<()> {
-        let mut writer = BufWriter::new(file);
-        bincode::serialize_into(&mut writer, stamp)?;
-        bincode::serialize_into(&mut writer, &(records, songs))?;
-        writer.flush()?;
-        drop(writer);
-        fs::rename(&path, cache_file(dir))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(path);
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -708,39 +570,23 @@ mod tests {
     #[test]
     fn releases_assets_after_the_last_interleaved_difficulty() -> Result<()> {
         let cancel = AtomicBool::new(false);
-        let mut reader = Reader {
-            root: Path::new("."),
-            cancel: &cancel,
-            progress: &|_, _| {},
-            records: 0,
-            sets: HashMap::new(),
-            collections: HashMap::new(),
-            pending_collections: vec![],
-            collection_names: vec![],
-            indices: HashMap::new(),
-            songs: Vec::new(),
-            events: HashMap::new(),
-            error: None,
-            panic: None,
-        };
-        for (key, references) in [(1, 2), (2, 1)] {
+        let mut reader = Reader::new(Path::new("."), &cancel, &|_, _| {});
+        for (key, remaining) in [(1, 2), (2, 1)] {
             reader.record(
-                1,
-                &bincode::serialize(&RawSet {
+                SET,
+                &bincode::serialize(&Set {
                     key,
                     online_id: key,
-                    added: 0,
-                    submitted: 0,
-                    ranked: 0,
-                    references,
+                    remaining,
                     files: vec![Asset {
                         name: "Audio.mp3".into(),
                         hash: "a".repeat(64),
                     }],
+                    ..Set::default()
                 })?,
             )?;
             reader.record(
-                2,
+                MAP,
                 &bincode::serialize(&Beatmap {
                     set: key,
                     audio: "audio.mp3",
@@ -752,7 +598,7 @@ mod tests {
         assert!(!reader.sets.contains_key(&2));
         let published = reader.songs.clone();
         reader.record(
-            2,
+            MAP,
             &bincode::serialize(&Beatmap {
                 set: 1,
                 audio: "audio.mp3",
@@ -778,41 +624,5 @@ mod tests {
         );
         assert_eq!(parse_event("Video,+250,plain.avi"), None);
         assert_eq!(parse_event("0,0,background.png"), None);
-    }
-
-    #[test]
-    fn stale_or_truncated_cache_is_a_miss() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let database = dir.path().join("client.realm");
-        fs::write(&database, b"synthetic revision")?;
-        let first = stamp(&database)?;
-        write_cache(
-            dir.path(),
-            &first,
-            3,
-            &Library {
-                collection_names: vec!["Empty".into()],
-                songs: vec![Arc::new(Song {
-                    id: "cached".into(),
-                    ..Song::default()
-                })],
-            },
-        )?;
-        let (count, songs) = read_cache(dir.path(), &first).unwrap();
-        assert_eq!(count, 3);
-        assert_eq!(songs.songs[0].id, "cached");
-        assert_eq!(songs.collection_names, ["Empty"]);
-        fs::write(&database, b"new revision")?;
-        let second = stamp(&database)?;
-        assert!(read_cache(dir.path(), &second).is_none());
-        write_cache(dir.path(), &second, 0, &Library::default())?;
-        assert!(read_cache(dir.path(), &first).is_none());
-        assert_eq!(read_cache(dir.path(), &second).unwrap().0, 0);
-        OpenOptions::new()
-            .write(true)
-            .open(cache_file(dir.path()))?
-            .set_len(5)?;
-        assert!(read_cache(dir.path(), &second).is_none());
-        Ok(())
     }
 }

@@ -1,15 +1,19 @@
-use crate::model::{Library, Song, media_path};
-use std::sync::Arc;
-type Progress<'a> = dyn Fn(&[Arc<Song>], &[String]) + 'a;
+use crate::model::{Library, Song};
 use anyhow::{Context, Result, ensure};
+use bincode::Options as _;
+use serde::{Deserialize, Serialize};
 use std::{
-    fs,
+    fs::{self, File},
+    io::{BufReader, BufWriter},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, atomic::AtomicBool},
 };
 
+// The Rust half of the bridge sits beside reader.cpp, whose record layout it mirrors.
 #[path = "realm/reader.rs"]
 mod reader;
+
+type Progress<'a> = dyn Fn(&[Arc<Song>], &[String]) + 'a;
 
 // osu!lazer uses the same per-user data directory, including XDG_DATA_HOME on Linux.
 pub fn default_path() -> PathBuf {
@@ -47,40 +51,102 @@ pub fn resolve(path: &Path) -> Result<PathBuf> {
     Ok(path.into())
 }
 
-pub fn cache_file(dir: &Path) -> PathBuf {
-    reader::cache_file(dir)
-}
-
 pub fn load(
     path: &Path,
     cache_dir: &Path,
     cancel: &AtomicBool,
     progress: impl Fn(&[Arc<Song>], &[String]),
 ) -> Result<Library> {
-    check_cancel(cancel)?;
     let path = resolve(path)?;
-    let path = path
+    let root = path
         .canonicalize()
         .with_context(|| format!("Opening {}", path.display()))?;
-    let database = path.join("client.realm");
-    let stamp = reader::stamp(&database)?;
-    if let Some((_, songs)) = reader::read_cache(cache_dir, &stamp)
-        && reader::stamp(&database)? == stamp
-    {
-        check_cancel(cancel)?;
-        return Ok(songs);
+    let database = root.join("client.realm");
+    let before = stamp(&database)?;
+    if let Some(library) = read_index(cache_dir, &before) {
+        return Ok(library);
     }
-    let (records, songs) = reader::read(&path, &database, cancel, &progress)?;
-    check_cancel(cancel)?;
-    if reader::stamp(&database).is_ok_and(|current| current == stamp) {
-        let _ = reader::write_cache(cache_dir, &stamp, records, &songs);
+    let library = reader::read(&root, &database, cancel, &progress)?;
+    // osu! may have written to the database while we were reading.
+    if stamp(&database).is_ok_and(|after| after == before) {
+        let _ = write_index(cache_dir, &before, &library);
     }
-    check_cancel(cancel)?;
-    Ok(songs)
+    Ok(library)
 }
 
-fn check_cancel(cancel: &AtomicBool) -> Result<()> {
-    ensure!(!cancel.load(Ordering::Relaxed), "Song list load cancelled");
+#[derive(Serialize, Deserialize, PartialEq)]
+struct Stamp {
+    path: Vec<u8>,
+    file: [u64; 7],
+}
+
+fn stamp(path: &Path) -> Result<Stamp> {
+    Ok(Stamp {
+        path: path.as_os_str().as_encoded_bytes().into(),
+        file: file_stamp(path).with_context(|| format!("Reading {}", path.display()))?,
+    })
+}
+
+#[cfg(unix)]
+fn file_stamp(path: &Path) -> std::io::Result<[u64; 7]> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = fs::metadata(path)?;
+    Ok([
+        metadata.dev(),
+        metadata.ino(),
+        metadata.len(),
+        metadata.mtime() as u64,
+        metadata.mtime_nsec() as u64,
+        metadata.ctime() as u64,
+        metadata.ctime_nsec() as u64,
+    ])
+}
+
+#[cfg(windows)]
+fn file_stamp(path: &Path) -> std::io::Result<[u64; 7]> {
+    use std::os::windows::io::AsRawHandle;
+
+    unsafe extern "C" {
+        fn osu_realm_file_stamp(handle: *mut std::ffi::c_void, stamp: *mut u64) -> u32;
+    }
+
+    let file = File::open(path)?;
+    let mut stamp = [0; 7];
+    // The handle stays open and the native function writes exactly seven entries.
+    let error = unsafe { osu_realm_file_stamp(file.as_raw_handle(), stamp.as_mut_ptr()) };
+    if error != 0 {
+        return Err(std::io::Error::from_raw_os_error(error as i32));
+    }
+    Ok(stamp)
+}
+
+// Change the version whenever Song or Library is stored differently.
+const CACHE: &str = "realm-songs-v3.bin";
+
+pub fn cache_file(dir: &Path) -> PathBuf {
+    dir.join(CACHE)
+}
+
+fn read_index(dir: &Path, stamp: &Stamp) -> Option<Library> {
+    let file = File::open(cache_file(dir)).ok()?;
+    let options = bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .with_limit(file.metadata().ok()?.len());
+    let mut reader = BufReader::new(file);
+    let indexed: Stamp = options.deserialize_from(&mut reader).ok()?;
+    if indexed != *stamp {
+        return None;
+    }
+    options.deserialize_from(reader).ok()
+}
+
+fn write_index(dir: &Path, stamp: &Stamp, library: &Library) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut writer = BufWriter::new(tempfile::NamedTempFile::new_in(dir)?);
+    bincode::serialize_into(&mut writer, stamp)?;
+    bincode::serialize_into(&mut writer, library)?;
+    writer.into_inner()?.persist(cache_file(dir))?;
     Ok(())
 }
 
@@ -140,11 +206,42 @@ mod tests {
         assert_eq!(coral.background_name, "set-1/background.png");
         assert_eq!(coral.video_name, "set-1/video.mp4");
 
-        let stamp = reader::stamp(&root.join("client.realm"))?;
-        assert!(cache_file(&cache).is_file());
-        let (records, cached) = reader::read_cache(&cache, &stamp).unwrap();
-        assert!(records >= 4);
+        let stamp = stamp(&root.canonicalize()?.join("client.realm"))?;
+        let cached = read_index(&cache, &stamp).unwrap();
         assert_eq!(bincode::serialize(&cold)?, bincode::serialize(&cached)?);
+        Ok(())
+    }
+
+    #[test]
+    fn stale_or_truncated_index_is_a_miss() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let database = dir.path().join("client.realm");
+        fs::write(&database, b"synthetic revision")?;
+        let first = stamp(&database)?;
+        let library = Library {
+            collection_names: vec!["Empty".into()],
+            songs: vec![Arc::new(Song {
+                id: "cached".into(),
+                ..Song::default()
+            })],
+        };
+        write_index(dir.path(), &first, &library)?;
+        let indexed = read_index(dir.path(), &first).unwrap();
+        assert_eq!(indexed.songs[0].id, "cached");
+        assert_eq!(indexed.collection_names, ["Empty"]);
+        fs::write(&database, b"new revision")?;
+        let second = stamp(&database)?;
+        assert!(read_index(dir.path(), &second).is_none());
+        write_index(dir.path(), &second, &Library::default())?;
+        assert!(read_index(dir.path(), &first).is_none());
+        assert!(read_index(dir.path(), &second).is_some());
+        // Only the database and the index remain, without temporary files.
+        assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+        File::options()
+            .write(true)
+            .open(cache_file(dir.path()))?
+            .set_len(5)?;
+        assert!(read_index(dir.path(), &second).is_none());
         Ok(())
     }
 

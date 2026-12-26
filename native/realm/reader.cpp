@@ -25,6 +25,10 @@ namespace
 using namespace realm;
 using Emit = int (*)(void *, int, const char *, size_t);
 
+// Kinds of records, in the order reader.rs lists them. A pulse has no data. It reports progress
+// and lets Rust cancel while there is nothing else to send.
+enum class Kind : int { collections, set, map, pulse, error };
+
 // Each callback receives one record encoded in bincode 1's fixed-width, little-endian layout.
 struct Record {
     std::vector<char> bytes;
@@ -87,7 +91,7 @@ Mixed get(const Obj &object, ColKey column)
     return column ? object.get_any(column) : Mixed{};
 }
 
-bool read(const char *path, Emit emit, void *context)
+void read(const char *path, Emit emit, void *context)
 {
     DBOptions options;
     options.no_create = true;
@@ -98,20 +102,21 @@ bool read(const char *path, Emit emit, void *context)
     auto db = DB::create(make_in_realm_history(), path, options);
     auto snapshot = db->start_read();
     Record record;
-    auto send = [&](int kind) {
-        auto ok = emit(context, kind, record.bytes.data(), record.bytes.size()) != 0;
+    auto send = [&](Kind kind) {
+        auto ok = emit(context, static_cast<int>(kind), record.bytes.data(), record.bytes.size()) != 0;
         record.bytes.clear();
         return ok;
     };
     if (auto collections = snapshot->get_table("class_BeatmapCollection")) {
         auto name = collections->get_column_key("Name");
         auto hashes = collections->get_column_key("BeatmapMD5Hashes");
+        record.integer(collections->size());
         for (const auto &collection : *collections) {
             record.string(get(collection, name));
             record.strings(collection, hashes);
-            if (!send(0))
-                return false;
         }
+        if (!send(Kind::collections))
+            return;
     }
 
     auto maps = snapshot->get_table("class_Beatmap");
@@ -157,8 +162,8 @@ bool read(const char *path, Emit emit, void *context)
 
     std::unordered_set<int64_t> seen_sets;
     for (size_t i = 0; i < ordered.size(); ++i) {
-        if (i % 64 == 0 && !send(3))
-            return false;
+        if (i % 64 == 0 && !send(Kind::pulse))
+            return;
         auto map = ordered.get_object(i);
         if (map.is_null(set_column) || map.is_null(metadata_column))
             continue;
@@ -183,8 +188,6 @@ bool read(const char *path, Emit emit, void *context)
                 auto files = set.get_linklist(files_column);
                 record.integer(files.size());
                 for (size_t j = 0; j < files.size(); ++j) {
-                    if (j % 256 == 0 && !emit(context, 3, nullptr, 0))
-                        return false;
                     auto usage = files.get_object(j);
                     record.string(get(usage, filename));
                     record.string(file && !usage.is_null(file) ? get(usage.get_linked_object(file), hash)
@@ -193,8 +196,8 @@ bool read(const char *path, Emit emit, void *context)
             } else {
                 record.integer(0);
             }
-            if (!send(1))
-                return false;
+            if (!send(Kind::set))
+                return;
         }
 
         auto metadata = map.get_linked_object(metadata_column);
@@ -212,24 +215,24 @@ bool read(const char *path, Emit emit, void *context)
         auto local_update = get(map, local);
         record.date(local_update.is_null() ? get(map, online_update) : local_update);
         record.date(get(map, played));
-        if (!send(2))
-            return false;
+        if (!send(Kind::map))
+            return;
     }
-    return true;
 }
 } // namespace
 
-extern "C" int osu_realm_read(const char *path, Emit emit, void *context) noexcept
+// Rust learns the outcome from the callback alone, so every failure has to be sent.
+extern "C" void osu_realm_read(const char *path, Emit emit, void *context) noexcept
 {
+    constexpr auto error_kind = static_cast<int>(Kind::error);
     try {
-        return read(path, emit, context) ? 1 : 0;
+        read(path, emit, context);
     } catch (const std::exception &error) {
-        emit(context, 4, error.what(), std::strlen(error.what()));
+        emit(context, error_kind, error.what(), std::strlen(error.what()));
     } catch (...) {
         constexpr char message[] = "Unknown Realm Core error";
-        emit(context, 4, message, sizeof(message) - 1);
+        emit(context, error_kind, message, sizeof(message) - 1);
     }
-    return -1;
 }
 
 #ifdef _WIN32
