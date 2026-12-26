@@ -41,6 +41,7 @@ fn apply(cx: &mut HeadlessAppContext, win: Win, token: &str) {
             let (x, y) = value.split_once(':').unwrap();
             move_mouse(cx, win, x.parse().unwrap(), y.parse().unwrap());
         }
+        "scale" => cx.simulate_window_scale_factor_change(win.into(), number()),
         "fullscreen" => {
             win.update(cx, |_, w, _| w.toggle_fullscreen()).unwrap();
         }
