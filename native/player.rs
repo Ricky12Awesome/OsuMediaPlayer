@@ -36,7 +36,8 @@ pub struct Player {
     paused: bool,
     loaded: bool,
     eof: bool,
-    requested_seek: Option<f64>,
+    // `position` is a seek target that mpv hasn't been told about.
+    seeking: bool,
     error: Option<String>,
 }
 
@@ -56,7 +57,7 @@ impl Player {
             paused: true,
             loaded: false,
             eof: false,
-            requested_seek: None,
+            seeking: false,
             error: None,
         })
     }
@@ -110,19 +111,17 @@ impl Player {
         });
     }
 
+    /// The video follows with the next tick.
     pub fn set_paused(&mut self, paused: bool) {
-        if let Some(audio) = &self.audio {
-            if let Err(error) = audio.set(c"pause", flag(paused)) {
-                self.error = Some(error.to_string());
-                return;
-            }
-            self.paused = paused;
-            if let Some(video) = &mut self.video
-                && let Err(error) = video.set_paused(paused || self.eof || !video.visible())
-            {
-                self.error = Some(error.to_string());
-            }
+        let Some(audio) = &self.audio else { return };
+        // A pending seek resumes playback itself, so nothing plays from the old position.
+        if (paused || !self.seeking)
+            && let Err(error) = audio.set(c"pause", flag(paused))
+        {
+            self.error = Some(error.to_string());
+            return;
         }
+        self.paused = paused;
     }
 
     pub fn set_volume(&mut self, volume: f64) {
@@ -141,29 +140,14 @@ impl Player {
         if self.audio.is_none() || !seconds.is_finite() {
             return;
         }
-        let target = if self.duration > 0.0 {
+        self.position = if self.duration > 0.0 {
             seconds.clamp(0.0, self.duration)
         } else {
             seconds.max(0.0)
         };
-        self.position = target;
-        self.requested_seek = Some(target);
+        self.seeking = true;
         if let Some(video) = &mut self.video {
             video.seek();
-        }
-        self.apply_seek();
-    }
-
-    fn apply_seek(&mut self) {
-        if !self.loaded {
-            return;
-        }
-        if let (Some(audio), Some(target)) = (&self.audio, self.requested_seek.take())
-            && let Err(error) = audio
-                .seek(target)
-                .and_then(|()| audio.set(c"pause", flag(self.paused)))
-        {
-            self.error = Some(error.to_string());
         }
     }
 
@@ -177,29 +161,40 @@ impl Player {
         self.paused = true;
         self.loaded = false;
         self.eof = false;
-        self.requested_seek = None;
+        self.seeking = false;
         self.error = None;
     }
 
     pub fn tick(&mut self) -> Snapshot {
         let mut ended = false;
         if let Some(audio) = &self.audio {
-            let mut event_eof = false;
             for event in audio.events() {
                 match event {
                     PlaybackEvent::Loaded => self.loaded = true,
-                    PlaybackEvent::Eof => event_eof = true,
                     PlaybackEvent::Error(error) => {
                         self.loaded = false;
                         self.paused = true;
                         self.error = Some(format!("Audio playback: {error}"));
                     }
+                    // keep-open holds the file at its end, which eof-reached reports.
+                    PlaybackEvent::Eof => {}
                 }
             }
-            let eof = event_eof || audio.boolean(c"eof-reached").unwrap_or(false);
+            let mut eof = false;
             if self.loaded {
                 self.duration = audio.number(c"duration").unwrap_or(self.duration);
-                if self.requested_seek.is_none() {
+                if self.seeking {
+                    // mpv only queues a seek. Until the next tick its clock and its end of file
+                    // still belong to the old position.
+                    self.seeking = false;
+                    if let Err(error) = audio
+                        .seek(self.position)
+                        .and_then(|()| audio.set(c"pause", flag(self.paused)))
+                    {
+                        self.error = Some(error.to_string());
+                    }
+                } else {
+                    eof = audio.boolean(c"eof-reached").unwrap_or(false);
                     // The clock stops short of the duration, which would make the song look unfinished.
                     self.position = if eof && self.duration > 0.0 {
                         self.duration
@@ -214,7 +209,6 @@ impl Player {
                 self.paused = true;
             }
         }
-        self.apply_seek();
         if let Some(video) = &mut self.video
             && let Err(error) = video.sync(self.position, self.paused || self.eof || !self.loaded)
         {

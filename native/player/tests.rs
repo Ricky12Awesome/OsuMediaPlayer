@@ -229,6 +229,25 @@ fn a_song_ends_after_its_last_sample_and_stays_at_the_end() {
 
 #[test]
 #[ignore = "requires the generated tests/environment fixture and libmpv2"]
+fn seeking_never_reports_the_old_position() {
+    let mut player = Player::new(true).unwrap();
+    player
+        .load(&fixture("audio", ".mp3"), None, 0., 0., false)
+        .unwrap();
+    wait(&mut player, |_, state| state.duration > 0.);
+    for target in [8., 1., 6., 3.].into_iter().cycle().take(200) {
+        player.seek(target);
+        let position = player.tick().position;
+        assert!(
+            (position - target).abs() < 0.2,
+            "{position} instead of {target}"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+#[ignore = "requires the generated tests/environment fixture and libmpv2"]
 fn visualizer_survives_a_seek_during_a_decode() {
     let mut player = Player::new(true).unwrap();
     player
