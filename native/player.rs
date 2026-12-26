@@ -14,13 +14,37 @@ use std::{
 use video::Video;
 pub(crate) use video::VideoView;
 
+/// A problem to show the user.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaybackError {
+    pub message: String,
+    /// The song can't play. Without its video or visualizer it still does.
+    pub fatal: bool,
+}
+
+impl PlaybackError {
+    fn fatal(message: String) -> Self {
+        Self {
+            message,
+            fatal: true,
+        }
+    }
+
+    /// Replaces an unread error, unless that one explains why the song stopped.
+    pub fn report(self, slot: &mut Option<Self>) {
+        if !slot.as_ref().is_some_and(|unread| unread.fatal) {
+            *slot = Some(self);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
     pub position: f64,
     pub duration: f64,
     pub paused: bool,
     pub ended: bool,
-    pub error: Option<String>,
+    pub error: Option<PlaybackError>,
 }
 
 pub struct Player {
@@ -38,20 +62,28 @@ pub struct Player {
     eof: bool,
     // `position` is a seek target that mpv hasn't been told about.
     seeking: bool,
-    error: Option<String>,
+    error: Option<PlaybackError>,
 }
 
 impl Player {
-    pub fn new(muted: bool) -> Result<Self> {
-        // Report a missing library now instead of with the first song.
-        ffi::Api::load()?;
-        Ok(Self {
+    pub fn new(muted: bool) -> Self {
+        Self {
+            // Report a missing library now instead of with the first song.
+            error: ffi::Api::load()
+                .err()
+                .map(|error| PlaybackError::fatal(format!("{error:#}"))),
+            ..Self::stopped(muted, 1.0)
+        }
+    }
+
+    fn stopped(muted: bool, volume: f64) -> Self {
+        Self {
             muted,
             analysis: None,
             audio: None,
             video: None,
             analysis_source: None,
-            volume: 1.0,
+            volume,
             position: 0.0,
             duration: 0.0,
             paused: true,
@@ -59,10 +91,10 @@ impl Player {
             eof: false,
             seeking: false,
             error: None,
-        })
+        }
     }
 
-    /// A positive video offset delays video relative to audio.
+    /// A positive video offset delays video relative to audio. The next tick reports a failure.
     pub fn load(
         &mut self,
         audio: &Path,
@@ -70,10 +102,22 @@ impl Player {
         offset: f64,
         start: f64,
         paused: bool,
-    ) -> Result<()> {
+    ) {
         self.stop();
+        match self.open(audio, start, paused) {
+            Ok(mpv) => {
+                self.audio = Some(mpv);
+                self.position = start.max(0.0);
+                self.paused = paused;
+                self.analysis_source = Some(audio.to_path_buf());
+                self.set_video(video, offset);
+            }
+            Err(error) => self.error = Some(PlaybackError::fatal(format!("{error:#}"))),
+        }
+    }
+
+    fn open(&self, audio: &Path, start: f64, paused: bool) -> Result<Mpv> {
         anyhow::ensure!(start.is_finite(), "Invalid audio start time");
-        let start = start.max(0.0);
         let mut options = vec![
             (c"vid", c"no"),
             (c"keep-open", c"yes"),
@@ -85,30 +129,38 @@ impl Player {
         }
         let mpv = Mpv::new(&options)?;
         mpv.set(c"volume", &number(self.volume * 100.0))?;
-        mpv.load(audio, start)?;
+        mpv.load(audio, start.max(0.0))?;
         mpv.set(c"pause", flag(paused))?;
-        self.audio = Some(mpv);
-        self.position = start;
-        self.set_video(video, offset);
-        self.paused = paused;
-        self.analysis_source = Some(audio.to_path_buf());
-        Ok(())
+        Ok(mpv)
+    }
+
+    /// Records a problem that leaves the song playing.
+    fn warn(&mut self, message: String) {
+        PlaybackError {
+            message,
+            fatal: false,
+        }
+        .report(&mut self.error);
+    }
+
+    /// mpv refused to pause, resume or seek. A paused song has to load again to play.
+    fn lost_control(&mut self, error: anyhow::Error) {
+        PlaybackError {
+            message: format!("Audio control: {error:#}"),
+            fatal: self.paused,
+        }
+        .report(&mut self.error);
     }
 
     pub fn set_video(&mut self, video: Option<&Path>, offset: f64) {
-        self.video = video.and_then(|path| {
-            if !offset.is_finite() {
-                self.error = Some("Video setup: invalid offset".into());
-                return None;
-            }
-            match Video::new(path, offset, self.position) {
-                Ok(video) => Some(video),
-                Err(error) => {
-                    self.error = Some(format!("Video setup: {error:#}"));
-                    None
-                }
-            }
-        });
+        self.video = None;
+        let Some(path) = video.filter(|_| self.audio.is_some()) else {
+            return;
+        };
+        match Video::new(path, offset, self.position) {
+            Ok(video) => self.video = Some(video),
+            Err(error) => self.warn(format!("Video setup: {error:#}")),
+        }
     }
 
     /// The video follows with the next tick.
@@ -118,7 +170,7 @@ impl Player {
         if (paused || !self.seeking)
             && let Err(error) = audio.set(c"pause", flag(paused))
         {
-            self.error = Some(error.to_string());
+            self.lost_control(error);
             return;
         }
         self.paused = paused;
@@ -132,7 +184,7 @@ impl Player {
         if let Some(audio) = &self.audio
             && let Err(error) = audio.set(c"volume", &number(self.volume * 100.0))
         {
-            self.error = Some(error.to_string());
+            self.lost_control(error);
         }
     }
 
@@ -152,17 +204,7 @@ impl Player {
     }
 
     pub fn stop(&mut self) {
-        self.video = None;
-        self.audio = None;
-        self.clear_analysis();
-        self.analysis_source = None;
-        self.position = 0.0;
-        self.duration = 0.0;
-        self.paused = true;
-        self.loaded = false;
-        self.eof = false;
-        self.seeking = false;
-        self.error = None;
+        *self = Self::stopped(self.muted, self.volume);
     }
 
     pub fn tick(&mut self) -> Snapshot {
@@ -174,7 +216,7 @@ impl Player {
                     PlaybackEvent::Error(error) => {
                         self.loaded = false;
                         self.paused = true;
-                        self.error = Some(format!("Audio playback: {error}"));
+                        self.error = Some(PlaybackError::fatal(format!("Audio playback: {error}")));
                     }
                     // keep-open holds the file at its end, which eof-reached reports.
                     PlaybackEvent::Eof | PlaybackEvent::Restarted => {}
@@ -191,7 +233,7 @@ impl Player {
                         .seek(self.position)
                         .and_then(|()| audio.set(c"pause", flag(self.paused)))
                     {
-                        self.error = Some(error.to_string());
+                        self.lost_control(error);
                     }
                 } else {
                     eof = audio.boolean(c"eof-reached").unwrap_or(false);
@@ -213,7 +255,7 @@ impl Player {
             && let Err(error) = video.sync(self.position, self.paused || self.eof || !self.loaded)
         {
             self.video = None;
-            self.error = Some(format!("Video playback: {error:#}"));
+            self.warn(format!("Video playback: {error:#}"));
         }
         Snapshot {
             position: self.position,
@@ -235,7 +277,7 @@ impl Player {
             Ok(frame) => frame,
             Err(error) => {
                 self.video = None;
-                self.error = Some(format!("Video rendering: {error:#}"));
+                self.warn(format!("Video rendering: {error:#}"));
                 None
             }
         }
@@ -264,7 +306,7 @@ impl Player {
                 Ok(analysis) => self.analysis = Some(analysis),
                 Err(error) => {
                     self.analysis_source = None;
-                    self.error = Some(format!("Audio analysis: {error:#}"));
+                    self.warn(format!("Audio analysis: {error:#}"));
                 }
             }
         }
@@ -280,7 +322,7 @@ impl Player {
         if let Err(error) = self.analysis.as_mut()?.update(seconds, self.duration) {
             self.analysis_source = None;
             self.analysis = None;
-            self.error = Some(format!("Audio analysis: {error:#}"));
+            self.warn(format!("Audio analysis: {error:#}"));
         }
         self.analysis.as_mut()
     }

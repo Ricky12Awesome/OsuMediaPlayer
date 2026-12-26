@@ -50,8 +50,8 @@ fn wait(player: &mut Player, mut predicate: impl FnMut(&mut Player, Snapshot) ->
 fn muted_fixture_playback() {
     let audio = fixture("audio", ".mp3");
     let video = fixture("video", ".mp4");
-    let mut player = Player::new(true).unwrap();
-    player.load(&audio, Some(&video), 0.5, 0.0, false).unwrap();
+    let mut player = Player::new(true);
+    player.load(&audio, Some(&video), 0.5, 0.0, false);
     let initial = player.tick();
     assert!(!initial.paused);
     assert!(!player.video_visible());
@@ -93,7 +93,7 @@ fn muted_fixture_playback() {
         let (bins, samples) = player.signals(8192);
         samples.len() == 8192 && bins.len() == 4096 && (0.08..0.17).contains(&bins[41])
     });
-    player.load(&audio, Some(&video), -2.0, 0.0, false).unwrap();
+    player.load(&audio, Some(&video), -2.0, 0.0, false);
     wait(&mut player, |player, _| frame(player, 96, 64).is_some());
     player.set_volume(0.5);
     player.seek(9.5);
@@ -121,10 +121,8 @@ fn muted_fixture_playback() {
 #[test]
 #[ignore = "requires the generated tests/environment fixture and libmpv2"]
 fn switch_original_video_containers_without_restarting_audio() {
-    let mut player = Player::new(true).unwrap();
-    player
-        .load(&fixture("audio", ".mp3"), None, 0., 1., true)
-        .unwrap();
+    let mut player = Player::new(true);
+    player.load(&fixture("audio", ".mp3"), None, 0., 1., true);
     wait(&mut player, |_, state| state.duration > 1. && state.paused);
     for extension in [".mp4", ".avi", ".flv"] {
         let path = fixture("video", extension);
@@ -149,10 +147,10 @@ fn switch_original_video_containers_without_restarting_audio() {
 #[test]
 #[ignore = "requires the generated tests/environment fixture and libmpv2"]
 fn visualizer_tracks_audio_through_video_and_analysis_window_changes() {
-    let mut player = Player::new(true).unwrap();
+    let mut player = Player::new(true);
     // WAV packets in the fixture span multiple display frames.
     let (audio, video) = (fixture("audio", ".wav"), fixture("video", ".flv"));
-    player.load(&audio, Some(&video), 0., 0., true).unwrap();
+    player.load(&audio, Some(&video), 0., 0., true);
     wait(&mut player, |player, _| !player.signals(8192).1.is_empty());
     player.seek(7.3);
     wait(&mut player, |player, state| {
@@ -204,10 +202,8 @@ fn visualizer_tracks_audio_through_video_and_analysis_window_changes() {
 #[test]
 #[ignore = "requires the generated tests/environment fixture and libmpv2"]
 fn a_song_ends_after_its_last_sample_and_stays_at_the_end() {
-    let mut player = Player::new(true).unwrap();
-    player
-        .load(&fixture("audio", ".mp3"), None, 0., 9., false)
-        .unwrap();
+    let mut player = Player::new(true);
+    player.load(&fixture("audio", ".mp3"), None, 0., 9., false);
     let mut started = None;
     wait(&mut player, |_, state| {
         if state.duration > 0. && started.is_none() {
@@ -230,10 +226,8 @@ fn a_song_ends_after_its_last_sample_and_stays_at_the_end() {
 #[test]
 #[ignore = "requires the generated tests/environment fixture and libmpv2"]
 fn seeking_never_reports_the_old_position() {
-    let mut player = Player::new(true).unwrap();
-    player
-        .load(&fixture("audio", ".mp3"), None, 0., 0., false)
-        .unwrap();
+    let mut player = Player::new(true);
+    player.load(&fixture("audio", ".mp3"), None, 0., 0., false);
     wait(&mut player, |_, state| state.duration > 0.);
     for target in [8., 1., 6., 3.].into_iter().cycle().take(200) {
         player.seek(target);
@@ -249,10 +243,8 @@ fn seeking_never_reports_the_old_position() {
 #[test]
 #[ignore = "requires the generated tests/environment fixture and libmpv2"]
 fn visualizer_survives_a_seek_during_a_decode() {
-    let mut player = Player::new(true).unwrap();
-    player
-        .load(&fixture("audio", ".mp3"), None, 0., 0., true)
-        .unwrap();
+    let mut player = Player::new(true);
+    player.load(&fixture("audio", ".mp3"), None, 0., 0., true);
     wait(&mut player, |_, state| state.duration > 0.);
     for round in 0..40 {
         // Abandon the first window at a different point of its decode each time.
@@ -288,14 +280,32 @@ fn a_video_appears_with_the_right_frame() {
         }
     };
     let (audio, video) = (fixture("audio", ".mp3"), fixture("video", ".mp4"));
-    let mut player = Player::new(true).unwrap();
+    let mut player = Player::new(true);
     for _ in 0..4 {
         // The video covers the first five seconds of the audio.
-        player.load(&audio, Some(&video), -5., 4.5, true).unwrap();
+        player.load(&audio, Some(&video), -5., 4.5, true);
         settle(&mut player);
         player.seek(7.);
         wait(&mut player, |player, _| !player.video_visible());
         player.seek(1.);
         settle(&mut player);
     }
+}
+
+#[test]
+#[ignore = "requires libmpv2"]
+fn a_broken_song_outranks_its_broken_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = dir.path().join("broken");
+    std::fs::write(&broken, [0x5a; 4096]).unwrap();
+    let mut player = Player::new(true);
+    player.load(&broken, Some(&broken), 0., 0., false);
+    // Let both failures arrive in the same tick.
+    thread::sleep(Duration::from_millis(300));
+    let state = player.tick();
+    let error = state.error.unwrap();
+    assert!(error.fatal && state.paused, "{error:?}");
+    player.load(&dir.path().join("missing"), None, 0., 0., false);
+    let state = player.tick();
+    assert!(state.paused && state.error.unwrap().fatal);
 }

@@ -45,6 +45,7 @@ pub(super) struct Video {
 
 impl Video {
     pub fn new(path: &Path, offset: f64, position: f64) -> Result<Self> {
+        anyhow::ensure!(offset.is_finite(), "invalid offset");
         let mpv = Mpv::new(&[
             (c"vo", c"libmpv"),
             // Each extra frame thread can retain a full decoded frame, even on pause.

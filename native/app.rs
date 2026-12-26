@@ -699,12 +699,11 @@ impl Music {
             self.duration = state.duration;
         }
         if let Some(error) = state.error {
-            let fatal = !error.starts_with("Video ") && !error.starts_with("Audio analysis:");
-            self.error = Some(error);
-            if fatal && state.paused {
+            if error.fatal {
                 self.started = false;
                 self.playing = false;
             }
+            self.error = Some(error.message);
         }
         if !self.prefs.videos || !update.visible {
             self.clear_video(cx);
