@@ -125,7 +125,7 @@ fn apply(cx: &mut HeadlessAppContext, win: Win, token: &str) {
                         s.prefs.debug = true;
                         s.load_debug(cx);
                     }
-                    "zoom" => s.zoom = number(),
+                    "zoom" => s.zoom_level = number(),
                     "preview" => s.preview = Some(number()),
                     "error" => s.error = Some(value.replace('_', " ")),
                     "load-error" => {

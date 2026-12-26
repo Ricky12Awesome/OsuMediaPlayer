@@ -265,6 +265,9 @@ impl Render for Music {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         self.viewport = w.viewport_size();
         self.fullscreen = w.is_fullscreen();
+        // Zooming further would leave less room than the smallest window has.
+        let room = self.viewport.width.min(self.viewport.height);
+        self.zoom = self.zoom_level.min((f32::from(room) / 360.).max(1.));
         w.set_rem_size(px(16. * self.zoom));
         let t = self.theme();
         cx.set_global(t);

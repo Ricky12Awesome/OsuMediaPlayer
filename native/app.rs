@@ -97,6 +97,8 @@ pub struct Music {
     stage_bounds: Rc<Cell<Bounds<Pixels>>>,
     viewport: Size<Pixels>,
     fullscreen: bool,
+    /// The zoom level the user chose, and the part of it that fits the window.
+    zoom_level: f32,
     zoom: f32,
     zoom_until: Option<Instant>,
     auto_hide: bool,
@@ -275,6 +277,7 @@ impl Music {
             stage_bounds: Default::default(),
             viewport: window.viewport_size(),
             fullscreen: false,
+            zoom_level: 1.,
             zoom: 1.,
             zoom_until: None,
             auto_hide: false,

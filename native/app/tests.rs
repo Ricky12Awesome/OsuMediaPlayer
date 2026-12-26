@@ -633,7 +633,7 @@ fn settings_fit_every_panel_and_open_the_shortcuts() {
         p.resize(width, height);
         for tab in [0, 1] {
             p.update(|s, _, _| {
-                s.zoom = zoom;
+                s.zoom_level = zoom;
                 s.panel.visualizer = tab == 1;
             });
             p.draw();
@@ -981,4 +981,23 @@ fn render_fixture() -> anyhow::Result<()> {
         assert!(green > 10, "{name} did not paint onto the stage");
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn zoom_never_leaves_less_room_than_the_smallest_window() {
+    let mut p = Player::open(390., 844.);
+    for _ in 0..5 {
+        p.key("ctrl-=");
+        p.draw();
+    }
+    assert!((p.read(|s| s.width()) - 360.).abs() < 0.1);
+    p.key("ctrl--");
+    p.draw();
+    assert_eq!(p.read(|s| s.zoom), 1.);
+    // A chosen level comes back when the window has room for it again.
+    p.key("ctrl-=");
+    p.resize(1440., 920.);
+    p.draw();
+    assert_eq!(p.read(|s| s.zoom), 1.1);
 }

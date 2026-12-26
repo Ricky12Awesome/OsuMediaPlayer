@@ -134,17 +134,14 @@ impl Music {
     }
 
     fn zoom(&mut self, key: &str) {
-        let default = ZOOM_LEVELS.iter().position(|n| *n == 100).unwrap();
-        let at = ZOOM_LEVELS
-            .iter()
-            .position(|n| *n == (self.zoom * 100.).round() as u16)
-            .unwrap_or(default);
+        // Step from what is on screen, which a small window may have limited.
+        let mut levels = ZOOM_LEVELS.iter().map(|n| f32::from(*n) / 100.);
         let next = match key {
-            "0" => default,
-            "-" => at.saturating_sub(1),
-            _ => (at + 1).min(ZOOM_LEVELS.len() - 1),
+            "0" => Some(1.),
+            "-" => levels.rfind(|n| *n < self.zoom - 0.001),
+            _ => levels.find(|n| *n > self.zoom + 0.001),
         };
-        self.zoom = ZOOM_LEVELS[next] as f32 / 100.;
+        self.zoom_level = next.unwrap_or(self.zoom_level);
         self.zoom_until = Some(Instant::now() + Duration::from_millis(1000));
     }
 
