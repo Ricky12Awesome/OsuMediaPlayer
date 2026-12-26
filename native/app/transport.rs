@@ -186,14 +186,10 @@ impl Music {
         } else {
             "Show song list"
         };
-        toggled(
-            icon("sidebar", symbol, 17., label, cx, |s, _, cx| {
-                s.toggle_list();
-                s.changed(cx);
-            }),
-            shown,
-            cx,
-        )
+        icon("sidebar", symbol, 17., label, cx, |s, _, cx| {
+            s.toggle_list();
+            s.changed(cx);
+        })
     }
     fn fullscreen_button(&self, cx: &Cx) -> Control {
         let (symbol, label) = if self.fullscreen {
@@ -333,17 +329,22 @@ impl Music {
                             .child(artist.to_owned()),
                     ),
             )
-            .child(self.heart(self.current, cx))
+            .when(self.current.is_some(), |d| {
+                d.child(self.heart(self.current, cx))
+            })
     }
 
     pub(super) fn transport(&mut self, cx: &mut Cx) -> Div {
         let t = theme(cx);
         let song = self.now_playing(cx);
+        let idle = self.current.is_none();
+        // Hidden, not removed, so that the wide layout's buttons never shift.
         let time = |seconds: f64| {
             div()
                 .flex_shrink_0()
                 .small()
                 .text_color(t.dim)
+                .when(idle, |d| d.invisible())
                 .child(duration(seconds))
         };
         let bar = div()
@@ -364,9 +365,11 @@ impl Music {
                         .w_full()
                         .gap(r(8.))
                         .child(song.flex_1())
-                        .child(time(self.position))
-                        .child(div().small().text_color(t.faint).child("/"))
-                        .child(time(self.duration)),
+                        .when(!idle, |d| {
+                            d.child(time(self.position))
+                                .child(div().small().text_color(t.faint).child("/"))
+                                .child(time(self.duration))
+                        }),
                 )
                 .child(
                     row()

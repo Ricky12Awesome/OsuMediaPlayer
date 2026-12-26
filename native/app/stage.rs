@@ -263,123 +263,113 @@ impl Music {
             )
     }
 
-    fn caption(&self, cx: &Cx) -> Div {
+    /// The song's names over the artwork. Shading behind them grows with the text, so
+    /// they stay readable on any image without darkening the rest of it.
+    fn caption(&self, song: &Song, cx: &Cx) -> Div {
         let (x, y) = self.prefs.caption_position.anchor();
         let motion = &self.motion.caption;
-        let song = self.song();
-        let (title, artist) = song.map_or(("Nothing playing", "Pick a song to start"), |s| {
-            (self.prefs.title(s), self.prefs.artist(s))
-        });
         let stage = self
             .stage_bounds
             .get()
             .size
             .map(|n| f32::from(n) / self.zoom);
         let size = (stage.width.min(stage.height * 1.8) * 0.048).clamp(22., 64.);
+        let artist = (size * 0.42).clamp(14., 22.);
         let edge = caption_edge(stage.width);
-        col()
-            .absolute()
-            .inset_0()
-            .p(r(edge))
-            .when(y == 0.5, |d| d.justify_center())
-            .when(y == 1., |d| {
-                d.justify_end()
-                    .when(self.fullscreen, |d| d.pb(r(edge + self.transport_inset())))
-            })
-            .child(
-                col()
-                    .w_full()
-                    .relative()
-                    .items_start()
-                    .when(x == 0.5, |d| d.text_center().items_center())
-                    .when(x == 1., |d| d.text_right().items_end())
-                    .top(motion.offset.y)
-                    .left(motion.offset.x)
-                    .opacity(motion.opacity)
-                    .cursor(if matches!(self.drag, Some(Drag::Caption { .. })) {
-                        CursorStyle::ClosedHand
-                    } else {
-                        CursorStyle::OpenHand
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                            this.drag = Some(Drag::Caption {
-                                start: event.position,
-                                offset: None,
-                            });
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .child(
-                        col()
-                            .relative()
-                            .max_w_full()
-                            .child(read_bounds(motion.bounds.clone()))
-                            .text_color(white())
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::BLACK)
-                                    .text_size(r(size))
-                                    .line_height(r(size * 1.15))
-                                    .child(Tracked {
-                                        text: title.to_owned().into(),
-                                        spacing: -0.03,
-                                        max_width: Some(px((stage.width - edge * 2.) * self.zoom)),
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .mt(r(4.))
-                                    .text_size(r((size * 0.42).clamp(14., 22.)))
-                                    .line_height(r((size * 0.42).clamp(14., 22.) * 1.4))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(white().opacity(0.85))
-                                    .child(artist.to_owned()),
-                            )
-                            .when_some(song.filter(|s| !s.source.is_empty()), |d, s| {
-                                d.child(
-                                    div()
-                                        .mt(r(2.))
-                                        .small()
-                                        .text_color(white().opacity(0.65))
-                                        .child(s.source.clone()),
-                                )
-                            }),
-                    ),
+        let fade = edge + size * 2.;
+        let shade = |angle: f32| {
+            linear_gradient(
+                angle,
+                linear_color_stop(black().opacity(0.62), 0.3),
+                linear_color_stop(transparent_black(), 1.),
             )
-    }
-
-    /// Darkens the artwork behind the caption, so any image leaves it readable.
-    fn scrim(&self) -> Div {
-        let (x, y) = self.prefs.caption_position.anchor();
-        let shade = black().opacity(0.62);
-        let layer = div().absolute();
-        if y == 0.5 {
-            return layer
-                .top_0()
+        };
+        let area = col().absolute().left_0().right_0().p(r(edge));
+        let area = if y == 0. {
+            area.top_0().pb(r(fade)).bg(shade(180.))
+        } else if y == 1. {
+            let covered = if self.fullscreen {
+                self.transport_inset()
+            } else {
+                0.
+            };
+            area.bottom_0()
+                .pt(r(fade))
+                .pb(r(edge + covered))
+                .bg(shade(0.))
+        } else {
+            area.top_0()
                 .bottom_0()
-                .w(relative(0.6))
-                .when(x == 0., |d| d.left_0())
-                .when(x == 1., |d| d.right_0())
-                .bg(gradient(
-                    if x == 0. { 90. } else { 270. },
-                    shade,
-                    transparent_black(),
-                ));
-        }
-        layer
-            .left_0()
-            .right_0()
-            .h(relative(0.55))
-            .max_h(r(320.))
-            .when(y == 0., |d| d.top_0())
-            .when(y == 1., |d| d.bottom_0())
-            .bg(gradient(
-                if y == 0. { 180. } else { 0. },
-                shade,
-                transparent_black(),
-            ))
+                .justify_center()
+                .when(x == 0., |d| d.bg(shade(90.)))
+                .when(x == 1., |d| d.bg(shade(270.)))
+        };
+        area.child(
+            col()
+                .w_full()
+                .relative()
+                .items_start()
+                .when(x == 0.5, |d| d.text_center().items_center())
+                .when(x == 1., |d| d.text_right().items_end())
+                .top(motion.offset.y)
+                .left(motion.offset.x)
+                .opacity(motion.opacity)
+                .cursor(if matches!(self.drag, Some(Drag::Caption { .. })) {
+                    CursorStyle::ClosedHand
+                } else {
+                    CursorStyle::OpenHand
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.drag = Some(Drag::Caption {
+                            start: event.position,
+                            offset: None,
+                        });
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    col()
+                        .relative()
+                        .max_w_full()
+                        .child(read_bounds(motion.bounds.clone()))
+                        .text_color(white())
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BLACK)
+                                .text_size(r(size))
+                                .line_height(r(size * 1.15))
+                                .line_clamp(2)
+                                .text_ellipsis()
+                                .child(Tracked {
+                                    text: self.prefs.title(song).to_owned().into(),
+                                    spacing: -0.03,
+                                    max_width: Some(px((stage.width - edge * 2.) * self.zoom)),
+                                }),
+                        )
+                        .child(
+                            div()
+                                .mt(r(4.))
+                                .text_size(r(artist))
+                                .line_height(r(artist * 1.4))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(white().opacity(0.9))
+                                .truncate()
+                                .child(self.prefs.artist(song).to_owned()),
+                        )
+                        .when(!song.source.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .mt(r(2.))
+                                    .small()
+                                    .text_color(white().opacity(0.75))
+                                    .truncate()
+                                    .child(song.source.clone()),
+                            )
+                        }),
+                ),
+        )
     }
 
     /// Snaps a dragged caption to the nearest anchor and slides it there.
@@ -517,7 +507,9 @@ impl Music {
             ));
         }
         stage
-            .when(p.caption, |d| d.child(self.scrim()).child(self.caption(cx)))
+            .when_some(self.song().filter(|_| p.caption), |d, song| {
+                d.child(self.caption(song, cx))
+            })
             .when(p.debug && self.current.is_some(), |d| {
                 d.child(self.debug_panel(cx))
             })
