@@ -103,6 +103,14 @@ fn apply(cx: &mut HeadlessAppContext, win: Win, token: &str) {
                             .map(|i| 0.5 * (i as f32 * 0.03).sin() * (i as f32 * 0.004).cos())
                             .collect();
                     }
+                    // One visualizer setting by its saved name, such as vis=style:wire-line.
+                    "vis" => {
+                        let (name, value) = value.split_once(':').unwrap();
+                        let value = serde_json::from_str(value).unwrap_or_else(|_| value.into());
+                        let mut settings = serde_json::to_value(&s.prefs.visualizer).unwrap();
+                        settings[name] = value;
+                        s.prefs.visualizer = serde_json::from_value(settings).unwrap();
+                    }
                     "volume" => s.prefs.volume = f64::from(number()),
                     "muted" => s.prefs.muted = true,
                     "shuffle" => s.prefs.shuffle = true,
