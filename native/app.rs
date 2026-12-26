@@ -412,7 +412,7 @@ impl Music {
         self.query_task = Some(cx.spawn(async move |this, cx| {
             if debounce {
                 cx.background_executor()
-                    .timer(Duration::from_millis(150))
+                    .timer(Duration::from_millis(50))
                     .await;
             }
             let order = cx
