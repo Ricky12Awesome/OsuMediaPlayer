@@ -11,17 +11,9 @@ use std::{
 #[path = "realm/reader.rs"]
 mod reader;
 
+// osu!lazer uses the same per-user data directory, including XDG_DATA_HOME on Linux.
 pub fn default_path() -> PathBuf {
-    let home = dirs::home_dir().unwrap_or_default();
-    if cfg!(target_os = "windows") {
-        dirs::config_dir()
-            .unwrap_or_else(|| home.join("AppData/Roaming"))
-            .join("osu")
-    } else if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/osu")
-    } else {
-        home.join(".local/share/osu")
-    }
+    dirs::data_dir().unwrap_or_default().join("osu")
 }
 
 pub fn resolve(path: &Path) -> Result<PathBuf> {
@@ -40,6 +32,10 @@ pub fn resolve(path: &Path) -> Result<PathBuf> {
             && key.trim() == "FullPath"
         {
             let redirect = Path::new(value.trim());
+            // osu! saves a blank path when its data goes back to the default directory.
+            if redirect.as_os_str().is_empty() {
+                break;
+            }
             ensure!(
                 redirect.is_absolute(),
                 "FullPath in {} must be an absolute path.",
@@ -62,7 +58,10 @@ pub fn load(
     progress: impl Fn(&[Arc<Song>], &[String]),
 ) -> Result<Library> {
     check_cancel(cancel)?;
-    let path = resolve(path)?.canonicalize()?;
+    let path = resolve(path)?;
+    let path = path
+        .canonicalize()
+        .with_context(|| format!("Opening {}", path.display()))?;
     let database = path.join("client.realm");
     let stamp = reader::stamp(&database)?;
     if let Some((_, songs)) = reader::read_cache(cache_dir, &stamp)
@@ -88,6 +87,24 @@ fn check_cancel(cancel: &AtomicBool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_ini_redirects_unless_its_path_is_blank() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let ini = work.path().join("storage.ini");
+        assert_eq!(resolve(work.path())?, work.path());
+        for blank in ["FullPath = \r\n", "FullPath =", "Other = value"] {
+            fs::write(&ini, blank)?;
+            assert_eq!(resolve(work.path())?, work.path(), "{blank:?}");
+        }
+        let target = work.path().join("custom songs");
+        fs::write(&ini, format!("\u{feff}FullPath = {}\r\n", target.display()))?;
+        assert_eq!(resolve(work.path())?, target);
+        fs::write(&ini, "FullPath = ../relative")?;
+        assert!(resolve(work.path()).is_err());
+        assert!(resolve(Path::new("relative")).is_err());
+        Ok(())
+    }
 
     fn copy_fixture(root: &Path) -> Result<PathBuf> {
         fs::create_dir_all(root)?;
