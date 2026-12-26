@@ -62,15 +62,14 @@ impl Playback {
         if !(0.0..=86_400.0).contains(&duration) || !position.is_finite() || position < 0.0 {
             return None;
         }
-        let unicode = prefs.discord_unicode.as_str();
-        let enabled = |setting| unicode == "on" || (unicode == "app" && setting);
+        let unicode = prefs.discord_unicode;
         Some(Self {
             song_id: song.id.clone(),
             title: activity_text(
                 localized(
                     &song.title,
                     song.title_unicode.as_deref(),
-                    enabled(prefs.title_unicode),
+                    unicode.enabled(prefs.title_unicode),
                 ),
                 "Unknown title",
             ),
@@ -78,7 +77,7 @@ impl Playback {
                 localized(
                     &song.artist,
                     song.artist_unicode.as_deref(),
-                    enabled(prefs.artist_unicode),
+                    unicode.enabled(prefs.artist_unicode),
                 ),
                 "Unknown artist",
             ),

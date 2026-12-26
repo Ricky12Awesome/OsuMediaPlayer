@@ -121,13 +121,7 @@ fn index(options: Options) -> Result<()> {
     } = library::load(&path, &cache, &AtomicBool::new(false), |_, _| {})
         .with_context(|| format!("Could not index {}", path.display()))?;
     let indexed = start.elapsed();
-    let order = query::query(
-        &songs,
-        &query::Query {
-            sort: "title".into(),
-            ..Default::default()
-        },
-    );
+    let order = query::query(&songs, &query::Query::default());
     let collections = query::collection_facets(&songs, collection_names);
     let tags = query::facets(&songs, false);
     println!(

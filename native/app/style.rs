@@ -1,155 +1,110 @@
+//! The visual vocabulary every screen shares. Colors come from the theme.
 use super::*;
 
-// Add letter spacing while preserving the shaping engine's glyph clusters.
-#[derive(IntoElement)]
-pub(super) struct Tracked {
-    pub text: SharedString,
-    pub spacing: f32,
-    pub max_width: Option<Pixels>,
-}
-impl RenderOnce for Tracked {
-    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
-        let style = w.text_style();
-        let font_size = style.font_size.to_pixels(w.rem_size());
-        let line_height = w.line_height();
-        let run = TextRun {
-            len: self.text.len(),
-            font: style.font(),
-            color: style.color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        if self.text.contains('\n') {
-            return div().child(self.text).into_any_element();
-        }
-        let mut line = w
-            .text_system()
-            .shape_line(self.text.clone(), font_size, &[run], None);
-        let mut runs = line.runs.clone();
-        let mut advance = px(0.);
-        let mut previous = None;
-        for run in &mut runs {
-            let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
-            for glyph in &mut glyphs {
-                if previous.is_some_and(|i| i != glyph.index) {
-                    advance += font_size * self.spacing;
-                }
-                previous = Some(glyph.index);
-                glyph.position.x += advance;
-            }
-            run.glyphs = ShapedGlyphs::from_vec(glyphs);
-        }
-        let width = (line.width + advance).max(px(0.));
-        if self.max_width.is_some_and(|max| width > max) {
-            return div().child(self.text).into_any_element();
-        }
-        *line = Arc::new(LineLayout {
-            width,
-            font_size,
-            runs,
-            ascent: line.ascent,
-            descent: line.descent,
-            len: line.len,
-        });
-        let align = style.text_align;
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, window, cx| {
-                let _ = line.paint(
-                    bounds.origin,
-                    line_height,
-                    align,
-                    Some(bounds.size.width),
-                    window,
-                    cx,
-                );
-            },
-        )
-        .h(line_height)
-        .w(width)
-        .into_any_element()
-    }
+pub(super) const FONT: &str = "Nunito Sans 12pt ExtraLight 12pt";
+pub(super) const MONO: &str = if cfg!(target_os = "windows") {
+    "Consolas"
+} else if cfg!(target_os = "macos") {
+    "Menlo"
+} else {
+    "DejaVu Sans Mono"
+};
+
+/// The theme of the frame being drawn.
+pub(super) fn theme(cx: &App) -> Theme {
+    cx.try_global().copied().unwrap_or_default()
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum ScrollTarget {
-    Library,
-    Settings(usize),
-    Shortcuts,
-    Facets,
+/// A length in design pixels, which scale with the interface zoom.
+pub(super) fn r(n: f32) -> Rems {
+    rems(n / 16.)
 }
-impl Music {
-    fn handle(&self, target: ScrollTarget) -> ScrollHandle {
-        match target {
-            ScrollTarget::Shortcuts => self.shortcuts_scroll.clone(),
-            ScrollTarget::Library => self.scroll.0.borrow().base_handle.clone(),
-            ScrollTarget::Facets => self.filter_scroll.0.borrow().base_handle.clone(),
-            ScrollTarget::Settings(i) => self.settings_scroll[i].clone(),
+pub(super) fn row() -> Div {
+    div().flex().items_center()
+}
+pub(super) fn col() -> Div {
+    div().flex().flex_col().min_h_0().min_w_0()
+}
+
+/// The type scale. Body text is the default, so only the other sizes have a name.
+pub(super) trait TypeScale: Styled {
+    fn body(self) -> Self {
+        self.text_size(r(14.)).line_height(r(20.))
+    }
+    fn small(self) -> Self {
+        self.text_size(r(12.5)).line_height(r(17.))
+    }
+    fn title(self) -> Self {
+        self.text_size(r(15.))
+            .line_height(r(21.))
+            .font_weight(FontWeight::BOLD)
+    }
+    fn heading(self) -> Self {
+        self.text_size(r(19.))
+            .line_height(r(26.))
+            .font_weight(FontWeight::EXTRA_BOLD)
+    }
+}
+impl<T: Styled> TypeScale for T {}
+
+pub(super) fn gradient(angle: f32, a: Hsla, b: Hsla) -> Background {
+    linear_gradient(angle, linear_color_stop(a, 0.), linear_color_stop(b, 1.))
+}
+/// A soft shadow under anything that floats above the player.
+pub(super) fn floating() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        inset: false,
+        color: black().opacity(0.45),
+        offset: point(px(0.), px(12.)),
+        blur_radius: px(32.),
+        spread_radius: px(0.),
+    }]
+}
+pub(super) fn fade(ms: u64) -> Animation {
+    Animation::new(Duration::from_millis(ms)).with_easing(|t| 1. - (1. - t) * (1. - t))
+}
+
+pub(super) fn duration(seconds: f64) -> String {
+    let sec = seconds.round().max(0.) as u64;
+    let (hours, minutes, sec) = (sec / 3600, sec / 60 % 60, sec % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{sec:02}")
+    } else {
+        format!("{minutes}:{sec:02}")
+    }
+}
+pub(super) fn count(n: usize) -> String {
+    let digits = n.to_string();
+    let mut text = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i != 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(',');
         }
+        text.push(ch);
     }
-    pub(super) fn scrollbar(&self, target: ScrollTarget, cx: &Cx) -> Div {
-        let handle = self.handle(target);
-        let color = self.theme().scrollbar;
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .right_0()
-            .w(r(5.))
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, w, _| {
-                        let (top, length) = thumb(&handle);
-                        if length > px(0.) {
-                            let bounds = Bounds::new(
-                                point(bounds.left(), top),
-                                size(bounds.size.width, length),
-                            );
-                            w.paint_quad(fill(bounds, color).corner_radii(px(3.)));
-                        }
-                    },
-                )
-                .size_full(),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
-                    let (top, length) = thumb(&s.handle(target));
-                    if length <= px(0.) {
-                        return;
-                    }
-                    let grab = if e.position.y >= top && e.position.y <= top + length {
-                        e.position.y - top
-                    } else {
-                        length / 2.
-                    };
-                    s.drag = Some(Drag::Scrollbar(target, grab));
-                    s.pointer(e.position, cx);
-                    cx.stop_propagation();
-                }),
-            )
-    }
-    pub(super) fn scroll_drag(&self, target: ScrollTarget, grab: Pixels, y: Pixels) {
-        let handle = self.handle(target);
-        let (_, length) = thumb(&handle);
-        let bounds = handle.bounds();
-        let fraction =
-            ((y - grab - bounds.top()) / (bounds.size.height - length).max(px(1.))).clamp(0., 1.);
-        handle.set_offset(point(px(0.), -handle.max_offset().y * fraction));
-    }
+    text
 }
-fn thumb(handle: &ScrollHandle) -> (Pixels, Pixels) {
-    let bounds = handle.bounds();
-    let height = bounds.size.height;
-    let max = handle.max_offset().y;
-    if max <= px(0.) || height <= px(0.) {
-        return (px(0.), px(0.));
+pub(super) fn label_of<T: PartialEq>(options: &[(T, &'static str)], value: T) -> &'static str {
+    options
+        .iter()
+        .find(|(option, _)| *option == value)
+        .map_or("", |(_, label)| label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{count, duration};
+    use core::prelude::v1::test;
+
+    #[test]
+    fn long_songs_and_large_libraries_stay_readable() {
+        assert_eq!(
+            [0., 59.6, 600., 3599., 3661.].map(duration),
+            ["0:00", "1:00", "10:00", "59:59", "1:01:01"]
+        );
+        assert_eq!(
+            [0, 999, 1000, 1234567].map(count),
+            ["0", "999", "1,000", "1,234,567"]
+        );
     }
-    let length = (height * (height / (height + max)))
-        .max(px(24.))
-        .min(height);
-    let top = bounds.top() + (height - length) * (-handle.offset().y / max).clamp(0., 1.);
-    (top, length)
 }

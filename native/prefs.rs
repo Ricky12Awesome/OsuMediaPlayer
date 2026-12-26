@@ -1,6 +1,10 @@
-use crate::{model::Song, visualizer};
+use crate::{
+    artwork::{Blur, BlurStyle, Direction},
+    model::Song,
+    visualizer,
+};
 use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -8,20 +12,149 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const SORTS: &[(&str, &str)] = &[
-    ("title", "Title"),
-    ("artist", "Artist"),
-    ("added", "Last updated"),
-    ("dateAdded", "Date added"),
-    ("dateSubmitted", "Date submitted"),
-    ("dateRanked", "Date ranked"),
-    ("lastPlayed", "Last played"),
-    ("duration", "Length"),
-    ("bpm", "BPM"),
-    ("stars", "Difficulty"),
-    ("collection", "Collection"),
-    ("tags", "Tags"),
-];
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Sort {
+    #[default]
+    Title,
+    Artist,
+    Added,
+    DateAdded,
+    DateSubmitted,
+    DateRanked,
+    LastPlayed,
+    Duration,
+    Bpm,
+    Stars,
+    Collection,
+    Tags,
+}
+
+impl Sort {
+    pub const ALL: &[(Self, &str)] = &[
+        (Self::Title, "Title"),
+        (Self::Artist, "Artist"),
+        (Self::Added, "Last updated"),
+        (Self::DateAdded, "Date added"),
+        (Self::DateSubmitted, "Date submitted"),
+        (Self::DateRanked, "Date ranked"),
+        (Self::LastPlayed, "Last played"),
+        (Self::Duration, "Length"),
+        (Self::Bpm, "BPM"),
+        (Self::Stars, "Difficulty"),
+        (Self::Collection, "Collection"),
+        (Self::Tags, "Tags"),
+    ];
+
+    /// Dates start with the newest song.
+    pub fn starts_descending(self) -> bool {
+        matches!(
+            self,
+            Self::Added
+                | Self::DateAdded
+                | Self::DateSubmitted
+                | Self::DateRanked
+                | Self::LastPlayed
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Repeat {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+impl Repeat {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::All,
+            Self::All => Self::One,
+            Self::One => Self::Off,
+        }
+    }
+}
+
+/// Whether Discord shows Unicode names, or does the same as the app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiscordUnicode {
+    #[default]
+    App,
+    On,
+    Off,
+}
+
+impl DiscordUnicode {
+    pub const ALL: &[(Self, &str)] = &[
+        (Self::App, "Same as app"),
+        (Self::On, "On"),
+        (Self::Off, "Off"),
+    ];
+
+    pub fn enabled(self, app: bool) -> bool {
+        match self {
+            Self::App => app,
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CaptionPosition {
+    #[default]
+    TopLeft,
+    TopCenter,
+    TopRight,
+    RightCenter,
+    BottomRight,
+    BottomCenter,
+    BottomLeft,
+    LeftCenter,
+}
+
+impl CaptionPosition {
+    const ALL: [Self; 8] = [
+        Self::TopLeft,
+        Self::TopCenter,
+        Self::TopRight,
+        Self::RightCenter,
+        Self::BottomRight,
+        Self::BottomCenter,
+        Self::BottomLeft,
+        Self::LeftCenter,
+    ];
+
+    /// The anchor as fractions of the stage, measured from its top left corner.
+    pub fn anchor(self) -> (f32, f32) {
+        match self {
+            Self::TopLeft => (0., 0.),
+            Self::TopCenter => (0.5, 0.),
+            Self::TopRight => (1., 0.),
+            Self::RightCenter => (1., 0.5),
+            Self::BottomRight => (1., 1.),
+            Self::BottomCenter => (0.5, 1.),
+            Self::BottomLeft => (0., 1.),
+            Self::LeftCenter => (0., 0.5),
+        }
+    }
+
+    pub fn nearest(x: f32, y: f32) -> Self {
+        let distance = |position: Self| {
+            let (ax, ay) = position.anchor();
+            (x - ax).hypot(y - ay)
+        };
+        Self::ALL
+            .into_iter()
+            .min_by(|a, b| distance(*a).total_cmp(&distance(*b)))
+            .unwrap_or_default()
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -29,7 +162,7 @@ pub struct Preferences {
     pub path: Option<PathBuf>,
     pub last: Option<String>,
     pub favorites: HashSet<String>,
-    pub sort: String,
+    pub sort: Sort,
     pub descending: bool,
     pub title_unicode: bool,
     pub artist_unicode: bool,
@@ -39,23 +172,28 @@ pub struct Preferences {
     pub caption: bool,
     pub debug: bool,
     pub discord: bool,
-    pub discord_unicode: String,
+    pub discord_unicode: DiscordUnicode,
     pub dynamic: bool,
     pub dim: f32,
     pub blur: f32,
-    pub blur_style: String,
-    pub direction: String,
-    pub caption_position: String,
+    pub blur_style: BlurStyle,
+    pub direction: Direction,
+    pub caption_position: CaptionPosition,
     pub list_width: f32,
     pub settings_open: bool,
     pub settings_width: f32,
+    #[serde(deserialize_with = "lenient_field")]
     pub visualizer: visualizer::Settings,
     pub volume: f64,
     pub muted: bool,
     pub shuffle: bool,
-    pub repeat: String,
+    pub repeat: Repeat,
     pub videos: bool,
 }
+
+/// The narrowest and widest a docked panel can be dragged.
+pub const LIST_WIDTH: (f32, f32) = (340., 720.);
+pub const SETTINGS_WIDTH: (f32, f32) = (340., 520.);
 
 impl Default for Preferences {
     fn default() -> Self {
@@ -63,7 +201,7 @@ impl Default for Preferences {
             path: None,
             last: None,
             favorites: HashSet::new(),
-            sort: "title".into(),
+            sort: Sort::default(),
             descending: false,
             title_unicode: false,
             artist_unicode: false,
@@ -73,21 +211,21 @@ impl Default for Preferences {
             caption: true,
             debug: false,
             discord: true,
-            discord_unicode: "app".into(),
+            discord_unicode: DiscordUnicode::default(),
             dynamic: true,
             dim: 0.,
             blur: 1.,
-            blur_style: "none".into(),
-            direction: "horizontal".into(),
-            caption_position: "top-left".into(),
-            list_width: 466.,
+            blur_style: BlurStyle::default(),
+            direction: Direction::default(),
+            caption_position: CaptionPosition::default(),
+            list_width: 440.,
             settings_open: false,
-            settings_width: 416.,
+            settings_width: 380.,
             visualizer: Default::default(),
             volume: 0.75,
             muted: false,
             shuffle: false,
-            repeat: "off".into(),
+            repeat: Repeat::default(),
             videos: true,
         }
     }
@@ -106,48 +244,45 @@ pub fn cache_path() -> PathBuf {
         .join("native-index")
 }
 
+/// Reads saved settings. If they don't fit as a whole, reads them one field at a
+/// time, so an unfamiliar or damaged value resets itself and nothing around it.
+fn lenient<T: Default + Serialize + DeserializeOwned>(saved: &Value) -> T {
+    if let Ok(settings) = T::deserialize(saved) {
+        return settings;
+    }
+    let mut fields = json!(T::default());
+    for (name, value) in saved.as_object().into_iter().flatten() {
+        let Some(field) = fields.get_mut(name) else {
+            continue;
+        };
+        let default = std::mem::replace(field, value.clone());
+        if T::deserialize(&fields).is_err() {
+            fields[name] = default;
+        }
+    }
+    T::deserialize(&fields).unwrap_or_default()
+}
+
+fn lenient_field<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Serialize + DeserializeOwned,
+{
+    Value::deserialize(deserializer).map(|saved| lenient(&saved))
+}
+
 impl Preferences {
     pub fn load(path: &Path) -> Self {
-        let mut p: Self = match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-            Err(_) => Self::default(),
-        };
+        let mut p: Self = fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .map(|saved| lenient(&saved))
+            .unwrap_or_default();
         p.volume = p.volume.clamp(0., 1.);
-        p.list_width = p.list_width.clamp(466., 720.);
-        p.settings_width = p.settings_width.clamp(416., 520.);
+        p.list_width = p.list_width.clamp(LIST_WIDTH.0, LIST_WIDTH.1);
+        p.settings_width = p.settings_width.clamp(SETTINGS_WIDTH.0, SETTINGS_WIDTH.1);
         p.blur = p.blur.clamp(1., 24.);
         p.dim = p.dim.clamp(0., 100.);
-        if !SORTS.iter().any(|(k, _)| *k == p.sort) {
-            p.sort = "title".into();
-        }
-        if !matches!(p.repeat.as_str(), "off" | "one" | "all") {
-            p.repeat = "off".into();
-        }
-        if !matches!(
-            p.blur_style.as_str(),
-            "none" | "classic" | "frosted" | "focus" | "directional"
-        ) {
-            p.blur_style = "none".into();
-        }
-        if !matches!(p.discord_unicode.as_str(), "app" | "on" | "off") {
-            p.discord_unicode = "app".into();
-        }
-        if !matches!(p.direction.as_str(), "horizontal" | "vertical") {
-            p.direction = "horizontal".into();
-        }
-        if !matches!(
-            p.caption_position.as_str(),
-            "top-left"
-                | "top-center"
-                | "top-right"
-                | "left-center"
-                | "right-center"
-                | "bottom-left"
-                | "bottom-center"
-                | "bottom-right"
-        ) {
-            p.caption_position = "top-left".into();
-        }
         p.visualizer.sanitize();
         p
     }
@@ -159,6 +294,13 @@ impl Preferences {
         fs::write(&tmp, serde_json::to_vec(self)?)?;
         fs::rename(tmp, path)?;
         Ok(())
+    }
+    pub fn background_blur(&self) -> Blur {
+        Blur {
+            amount: self.blur,
+            style: self.blur_style,
+            direction: self.direction,
+        }
     }
     pub fn title<'a>(&self, song: &'a Song) -> &'a str {
         if self.title_unicode
@@ -201,10 +343,8 @@ impl Preferences {
                     .all(|key| values.contains_key(key))),
                 "The visualizer file contains invalid settings."
             );
-            let mut settings: visualizer::Settings =
-                serde_json::from_value(doc["settings"].clone())?;
-            settings.sanitize();
-            self.visualizer = settings;
+            self.visualizer = lenient(&doc["settings"]);
+            self.visualizer.sanitize();
         } else {
             let imported: HashSet<String> = serde_json::from_value(doc["favorites"].clone())?;
             ensure!(
@@ -263,15 +403,45 @@ mod tests {
     fn invalid_ranges_are_clamped() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.json");
+        fs::write(&path, br#"{"volume":50,"listWidth":3}"#).unwrap();
+        let p = Preferences::load(&path);
+        assert_eq!((p.volume, p.list_width), (1., LIST_WIDTH.0));
+    }
+    #[test]
+    fn unfamiliar_values_reset_only_themselves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.json");
         fs::write(
             &path,
-            br#"{"volume":50,"listWidth":3,"repeat":"unsupported"}"#,
+            br#"{
+                "favorites": ["kept"], "sort": "dateAdded", "repeat": "sometimes",
+                "volume": "loud", "captionPosition": "bottom-right", "removedSetting": 1,
+                "visualizer": {"style": "spiral", "mode": "energy", "gap": 3, "lineThickness": null}
+            }"#,
         )
         .unwrap();
         let p = Preferences::load(&path);
+        let defaults = Preferences::default();
+        assert!(p.favorites.contains("kept"));
+        assert_eq!(p.sort, Sort::DateAdded);
+        assert_eq!(p.repeat, Repeat::Off);
+        assert_eq!(p.volume, defaults.volume);
+        assert_eq!(p.caption_position, CaptionPosition::BottomRight);
+        let v = &p.visualizer;
+        assert_eq!(v.style, defaults.visualizer.style);
+        assert_eq!(v.mode, visualizer::Mode::Energy);
+        assert_eq!(v.gap, 3.);
+        assert_eq!(v.line_thickness, defaults.visualizer.line_thickness);
+    }
+    #[test]
+    fn captions_snap_to_the_nearest_anchor() {
+        for position in CaptionPosition::ALL {
+            let (x, y) = position.anchor();
+            assert_eq!(CaptionPosition::nearest(x, y), position);
+        }
         assert_eq!(
-            (p.volume, p.list_width, p.repeat.as_str()),
-            (1., 466., "off")
+            CaptionPosition::nearest(0.95, 0.45),
+            CaptionPosition::RightCenter
         );
     }
 }

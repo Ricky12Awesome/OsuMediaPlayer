@@ -6,25 +6,27 @@
   "author": "Ricky12Awesome",
   "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "dev": "cargo run --locked --",
-    "dev:test": "node scripts/dev-native.mjs",
+    "dev:test": "node scripts/dev-native.ts",
     "build": "cargo build --locked --release",
-    "package": "node scripts/package-native.mjs",
+    "package": "node scripts/package-native.ts",
     "test": "cargo test --locked",
     "test:e2e": "npm run test:environment && cargo test --locked -- --include-ignored --test-threads=1",
-    "test:scripts": "npm run test:environment && node --import tsx --test tests/*.test.ts",
-    "test:environment": "node --import tsx scripts/create-test-environment.ts",
-    "test:environment:add": "node --import tsx scripts/add-test-tracks.ts",
+    "test:scripts": "npm run test:environment && node --test tests/*.test.ts",
+    "test:environment": "node scripts/create-test-environment.ts",
+    "test:environment:add": "node scripts/add-test-tracks.ts",
     "format": "cargo fmt && prettier --write scripts tests *.json .github/workflows/release.yml",
     "typecheck": "tsc --noEmit",
-    "benchmark": "npm run build && node --import tsx scripts/benchmark-native.ts"
+    "benchmark": "npm run build && node scripts/benchmark-native.ts"
   },
   "devDependencies": {
     "@types/node": "^24.13.4",
     "prettier": "^3.9.6",
     "realm": "^20.2.0",
-    "tsx": "^4.23.13",
     "typescript": "^5.9.3"
   },
   "allowScripts": {

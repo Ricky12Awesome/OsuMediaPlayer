@@ -104,7 +104,7 @@ impl Startup {
         let cache = options.cache.unwrap_or_else(prefs::cache_path);
         let query = Query {
             tag_all: true,
-            sort: prefs.sort.clone(),
+            sort: prefs.sort,
             descending: prefs.descending,
             ..Default::default()
         };
@@ -147,7 +147,7 @@ impl Music {
         self.beatmaps = 0;
         self.duration = 0.;
         self.error = None;
-        self.timestamps.clear();
+        self.debug.timestamps.clear();
         if self.started {
             self.stop(cx);
         }
@@ -231,6 +231,10 @@ impl Music {
         self.tags = tags;
         self.collections = collections;
         self.songs = Arc::new(songs);
+        let songs = count(self.songs.len());
+        self.search.update(cx, |input, _| {
+            input.placeholder = format!("Search {songs} songs").into();
+        });
         self.root = root;
         if restore.is_some() {
             self.duration = self.song().map_or(0., |s| s.duration);
@@ -289,7 +293,6 @@ mod tests {
             beatmaps: count,
             query: Query {
                 tag_all: true,
-                sort: "title".into(),
                 ..Default::default()
             },
             order: (0..count).collect(),

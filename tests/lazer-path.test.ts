@@ -8,7 +8,7 @@ import {
   hashedFilePath,
   isAssetHash,
   resolveLazerInstallPath,
-} from "../scripts/lazer-path";
+} from "../scripts/lazer-path.ts";
 
 test("default lazer paths cover all supported platforms", () => {
   assert.equal(
@@ -25,7 +25,7 @@ test("default lazer paths cover all supported platforms", () => {
   );
 });
 
-test("storage.ini redirects storage and rejects relative paths", async () => {
+test("storage.ini redirects storage, may be blank and rejects relative paths", async () => {
   const directory = await mkdtemp(join(tmpdir(), "osu-path-"));
   try {
     assert.equal(await resolveLazerInstallPath(directory), directory);
@@ -37,6 +37,11 @@ test("storage.ini redirects storage and rejects relative paths", async () => {
       await resolveLazerInstallPath(directory),
       `${directory}/custom songs`,
     );
+    await writeFile(
+      join(directory, "storage.ini"),
+      "FullPath = \r\nOther = /elsewhere\r\n",
+    );
+    assert.equal(await resolveLazerInstallPath(directory), directory);
     await writeFile(join(directory, "storage.ini"), "FullPath = ../relative");
     await assert.rejects(resolveLazerInstallPath(directory), /absolute/);
   } finally {

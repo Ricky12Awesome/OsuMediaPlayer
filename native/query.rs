@@ -1,4 +1,4 @@
-use crate::model::Song;
+use crate::{model::Song, prefs::Sort};
 use std::borrow::{Borrow, Cow};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -10,7 +10,7 @@ pub struct Query {
     pub collection: String,
     pub tags: Vec<String>,
     pub tag_all: bool,
-    pub sort: String,
+    pub sort: Sort,
     pub descending: bool,
     pub favorites: Option<HashSet<String>>,
 }
@@ -138,10 +138,10 @@ impl SortValue<'_> {
     }
 }
 
-fn sort_value<'a>(song: &'a Song, sort: &str) -> SortValue<'a> {
+fn sort_value(song: &Song, sort: Sort) -> SortValue<'_> {
     if let Some(keys) = &song.realm_order {
         match sort {
-            "duration" => {
+            Sort::Duration => {
                 return SortValue::Number(
                     song.beatmap_search
                         .iter()
@@ -150,7 +150,7 @@ fn sort_value<'a>(song: &'a Song, sort: &str) -> SortValue<'a> {
                         .unwrap_or(song.duration),
                 );
             }
-            "bpm" => {
+            Sort::Bpm => {
                 return SortValue::Number(
                     song.beatmap_search
                         .iter()
@@ -159,27 +159,27 @@ fn sort_value<'a>(song: &'a Song, sort: &str) -> SortValue<'a> {
                         .unwrap_or(song.bpm),
                 );
             }
-            "tags" => return SortValue::Text(sort_text(&keys.tags)),
-            "stars" => return SortValue::Number(keys.stars),
-            "added" => return SortValue::Date(keys.added),
+            Sort::Tags => return SortValue::Text(sort_text(&keys.tags)),
+            Sort::Stars => return SortValue::Number(keys.stars),
+            Sort::Added => return SortValue::Date(keys.added),
             _ => {}
         }
     }
     match sort {
-        "artist" => SortValue::Text(sort_text(&song.artist)),
-        "collection" => SortValue::Text(sort_text(
+        Sort::Artist => SortValue::Text(sort_text(&song.artist)),
+        Sort::Collection => SortValue::Text(sort_text(
             song.collections.first().map_or("", String::as_str),
         )),
-        "tags" => SortValue::Text(Cow::Owned(sort_text(&song.tags.join(" ")).into_owned())),
-        "added" => SortValue::Date(song.added_at),
-        "dateAdded" => SortValue::Date(song.date_added_at),
-        "dateSubmitted" => SortValue::Date(song.date_submitted_at),
-        "dateRanked" => SortValue::Date(song.date_ranked_at),
-        "lastPlayed" => SortValue::Date(song.last_played_at),
-        "bpm" => SortValue::Number(song.bpm),
-        "duration" => SortValue::Number(song.duration),
-        "stars" => SortValue::Number(song.stars),
-        _ => SortValue::Text(sort_text(
+        Sort::Tags => SortValue::Text(Cow::Owned(sort_text(&song.tags.join(" ")).into_owned())),
+        Sort::Added => SortValue::Date(song.added_at),
+        Sort::DateAdded => SortValue::Date(song.date_added_at),
+        Sort::DateSubmitted => SortValue::Date(song.date_submitted_at),
+        Sort::DateRanked => SortValue::Date(song.date_ranked_at),
+        Sort::LastPlayed => SortValue::Date(song.last_played_at),
+        Sort::Bpm => SortValue::Number(song.bpm),
+        Sort::Duration => SortValue::Number(song.duration),
+        Sort::Stars => SortValue::Number(song.stars),
+        Sort::Title => SortValue::Text(sort_text(
             song.title_unicode
                 .as_deref()
                 .filter(|title| !title.is_empty())
@@ -229,7 +229,7 @@ pub fn query(songs: &[impl Borrow<Song>], options: &Query) -> Vec<usize> {
     let ordered = songs
         .first()
         .is_some_and(|song| song.borrow().realm_order.is_some())
-        && matches!(options.sort.as_str(), "" | "title" | "collection");
+        && matches!(options.sort, Sort::Title | Sort::Collection);
     let mut matched = Vec::new();
     let mut keyed = Vec::new();
     for (index, song) in songs.iter().enumerate() {
@@ -264,15 +264,15 @@ pub fn query(songs: &[impl Borrow<Song>], options: &Query) -> Vec<usize> {
                 continue;
             }
             let title = sort_text(&song.title);
-            let primary = match options.sort.as_str() {
-                "" | "title" if song.title_unicode.as_deref().is_none_or(str::is_empty) => None,
+            let primary = match options.sort {
+                Sort::Title if song.title_unicode.as_deref().is_none_or(str::is_empty) => None,
                 sort => Some(sort_value(song, sort)),
             };
             keyed.push((index, primary, title));
         }
     }
     if ordered {
-        if options.sort == "collection" {
+        if options.sort == Sort::Collection {
             matched.sort_by_key(|&i| {
                 songs[i]
                     .borrow()

@@ -317,7 +317,9 @@ pub(super) struct Layout {
 
 impl Music {
     pub(super) fn update_motion(&mut self, w: &Window, cx: &App) {
-        let list = self.small() || !self.prefs.sidebar_hidden;
+        // A stacked list stays put while the settings slide over it.
+        let list =
+            self.list_shown() || (self.stacked() && (self.narrow() || !self.prefs.sidebar_hidden));
         let m = &mut self.motion;
         m.caption.update(self.drag, w, cx);
         m.list.update(list, true, w, cx);

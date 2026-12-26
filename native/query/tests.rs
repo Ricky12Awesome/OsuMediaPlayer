@@ -1,5 +1,8 @@
 use super::{Query, facets, query, search::Search};
-use crate::model::{BeatmapSearchData, Song};
+use crate::{
+    model::{BeatmapSearchData, Song},
+    prefs::Sort,
+};
 use chrono::{DateTime, Utc};
 
 #[test]
@@ -144,9 +147,9 @@ fn ordering_and_facets_follow_detached_index_rules() {
     options.descending = true;
     assert_eq!(query(&songs, &options), [0, 1, 2]);
     options.descending = false;
-    options.sort = "dateAdded".into();
+    options.sort = Sort::DateAdded;
     assert_eq!(query(&songs, &options), [1, 0, 2]);
-    options.sort = "added".into();
+    options.sort = Sort::Added;
     assert_eq!(query(&songs, &options), [0, 1, 2]);
     assert_eq!(
         facets(&songs, true),
@@ -187,12 +190,9 @@ fn realm_order_keeps_grouped_titles_and_empty_collections() {
                 ..Default::default()
             }
         });
-    let mut q = Query {
-        sort: "title".into(),
-        ..Default::default()
-    };
+    let mut q = Query::default();
     assert_eq!(query(&songs, &q), [0, 1, 2]);
-    q.sort = "collection".into();
+    q.sort = Sort::Collection;
     assert_eq!(query(&songs, &q), [2, 0, 1]);
     q.descending = true;
     assert_eq!(query(&songs, &q), [1, 0, 2]);

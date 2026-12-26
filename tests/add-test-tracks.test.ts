@@ -1,252 +1,225 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import test, { after } from "node:test";
+import { dirname, join } from "node:path";
+import test, { after, type TestContext } from "node:test";
 import Realm from "realm";
-import { addTestTracks, parseArgs } from "../scripts/add-test-tracks";
-import { type BeatmapSet, Schema } from "../scripts/client-model";
-import { hashedFilePath } from "../scripts/lazer-path";
+import { addTestTracks, parseArgs } from "../scripts/add-test-tracks.ts";
+import { type BeatmapSet, writeBeatmapSets } from "../scripts/client-model.ts";
+import { hashedFilePath } from "../scripts/lazer-path.ts";
 
 after(() => Realm.shutdown());
 
-function songTitles(directory: string): Set<string | undefined> {
-  const realm = new Realm({
-    path: join(directory, "client.realm"),
-    schema: Schema,
-    schemaVersion: 52,
-  });
-  try {
-    const sets = [...realm.objects<BeatmapSet>("BeatmapSet")];
-    const titles = new Set(sets.map((set) => set.Beatmaps[0].Metadata?.Title));
-    assert.equal(titles.size, sets.length);
-    return titles;
-  } finally {
-    realm.close();
-  }
+/** An empty osu! installation and a test environment with one song. */
+async function libraries(t: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), "osu-import-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const source = join(directory, "source");
+  const target = join(directory, "target");
+  await mkdir(source);
+  await mkdir(target);
+  await addSong(target, "Fixture Track", 900001);
+  return { source, target };
 }
 
+/** Add a song whose audio asset is its title, and return the asset's hash. */
 async function addSong(
   directory: string,
   title: string,
   onlineId: number,
-  withAsset = true,
-  selectors: {
-    setHash?: string;
-    mapMd5?: string;
-    onlineMd5?: string;
-    mapOnlineId?: number;
-  } = {},
+  { set = {}, map = {} }: { set?: object; map?: object } = {},
 ): Promise<string> {
-  const bytes = Buffer.from(`${title} audio`);
-  const hash = createHash("sha256").update(bytes).digest("hex");
-  if (withAsset) {
-    const path = hashedFilePath(directory, hash);
-    await mkdir(join(directory, "files", hash[0], hash.slice(0, 2)), {
-      recursive: true,
-    });
-    await writeFile(path, bytes);
-  }
-  const realm = new Realm({
-    path: join(directory, "client.realm"),
-    schema: Schema,
-    schemaVersion: 52,
-  });
-  try {
-    realm.write(() => {
-      const set = realm.create("BeatmapSet", {
-        ID: new Realm.BSON.UUID(),
-        OnlineID: onlineId,
-        Hash: selectors.setHash,
-        DateAdded: new Date("2025-01-01T00:00:00Z"),
-        Status: 0,
-        DeletePending: false,
-        Protected: false,
-        Files: [{ Filename: "audio.mp3", File: { Hash: hash } }],
-        Beatmaps: [
-          {
-            ID: new Realm.BSON.UUID(),
-            Status: 0,
-            OnlineID: selectors.mapOnlineId ?? onlineId,
-            MD5Hash: selectors.mapMd5,
-            OnlineMD5Hash: selectors.onlineMd5,
-            Hidden: false,
-            EndTimeObjectCount: 0,
-            TotalObjectCount: 0,
-            BeatDivisor: 4,
-            Length: 1000,
-            BPM: 120,
-            StarRating: 2,
-            Metadata: {
-              Title: title,
-              Artist: "Test Artist",
-              PreviewTime: 0,
-              AudioFile: "audio.mp3",
-            },
+  const contents = `${title} audio`;
+  const hash = createHash("sha256").update(contents).digest("hex");
+  const path = hashedFilePath(directory, hash);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, contents);
+  writeBeatmapSets(directory, [
+    {
+      ID: new Realm.BSON.UUID(),
+      OnlineID: onlineId,
+      DateAdded: new Date("2025-01-01T00:00:00Z"),
+      DeletePending: false,
+      Files: [{ Filename: "audio.mp3", File: { Hash: hash } }],
+      Beatmaps: [
+        {
+          ID: new Realm.BSON.UUID(),
+          Status: 0,
+          OnlineID: onlineId,
+          Length: 1000,
+          BPM: 120,
+          StarRating: 2,
+          Metadata: {
+            Title: title,
+            Artist: "Test Artist",
+            AudioFile: "audio.mp3",
+            UserTags: ["stream", "tech"],
           },
-        ],
-      }) as unknown as { Beatmaps: { BeatmapSet: unknown }[] };
-      set.Beatmaps[0].BeatmapSet = set;
-    });
-  } finally {
-    realm.close();
-  }
+          ...map,
+        },
+      ],
+      ...set,
+    },
+  ]);
   return hash;
 }
 
-test("parses multiple online IDs and hashes from bracketed CLI lists", () => {
-  const hash = "a".repeat(32);
-  assert.deepEqual(
-    parseArgs([
-      "--ids",
-      "[345678, 3456789]",
-      "--ids",
-      "234789",
-      "--hashes",
-      `["${hash.toUpperCase()}"]`,
-    ]).options,
-    { onlineIds: [345678, 3456789, 234789], hashes: [hash] },
-  );
-  assert.throws(() => parseArgs(["--ids", "[123, nope]"]), /Invalid online ID/);
-  assert.throws(() => parseArgs(["--hashes", "1234"]), /Invalid beatmap hash/);
-});
-
-test("imports multiple sets selected by set and beatmap IDs or hashes", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "osu-import-selectors-"));
-  const source = join(directory, "source");
-  const target = join(directory, "target");
-  await mkdir(source);
-  await mkdir(target);
+/** Read each set as plain data, keyed by the title of its first beatmap. */
+function songs(directory: string) {
+  const realm = new Realm({
+    path: join(directory, "client.realm"),
+    readOnly: true,
+  });
   try {
-    await addSong(source, "Set ID", 123, true, { mapOnlineId: 1001 });
-    await addSong(source, "Map ID", 124, true, { mapOnlineId: 1002 });
-    await addSong(source, "Map MD5", 125, true, {
-      mapMd5: "a".repeat(32),
-    });
-    await addSong(source, "Set Hash", 126, true, {
-      setHash: "b".repeat(64),
-    });
-    await addSong(source, "Unselected", 127);
-    await addSong(target, "Fixture Track", 900001);
-
-    assert.equal(
-      await addTestTracks(source, target, {
-        onlineIds: [123, 1002],
-        hashes: ["A".repeat(32), "b".repeat(64)],
+    return Object.fromEntries(
+      [...realm.objects<BeatmapSet>("BeatmapSet")].map((set) => {
+        const [map] = set.Beatmaps;
+        assert.ok(map.BeatmapSet?.ID.equals(set.ID), "missing back link");
+        return [
+          map.Metadata?.Title,
+          {
+            metadata: JSON.parse(JSON.stringify(map.Metadata)),
+            files: [...set.Files].map((file) => [
+              file.Filename,
+              file.File?.Hash,
+            ]),
+          },
+        ];
       }),
-      4,
-    );
-    assert.deepEqual(
-      songTitles(target),
-      new Set(["Fixture Track", "Set ID", "Map ID", "Map MD5", "Set Hash"]),
     );
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    realm.close();
   }
+}
+
+const titles = (directory: string) => Object.keys(songs(directory)).sort();
+
+test("parses command-line lists, limits and sources", () => {
+  const hash = "a".repeat(32);
+  const { source, options } = parseArgs([
+    ...["--source", "/osu", "--limit", "7"],
+    ...["--ids", "[345678, 3456789]", "--ids", "234789"],
+    ...["--hashes", `["${hash.toUpperCase()}"]`],
+  ]);
+  assert.equal(source, "/osu");
+  assert.equal(options.limit, 7);
+  assert.deepEqual(options.onlineIds, [345678, 3456789, 234789]);
+  assert.deepEqual(options.hashes, [hash]);
+  for (const [args, message] of [
+    [["--ids", "[123, nope]"], /Invalid online ID/],
+    [["--ids", "[123"], /Invalid list/],
+    [["--hashes", "1234"], /Invalid beatmap hash/],
+    [["--ids", "--limit"], /--ids/],
+    [["--unknown"], /--unknown/],
+  ] as const)
+    assert.throws(() => parseArgs([...args]), message);
 });
 
-test("reuses a file referenced by multiple names in one set", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "osu-import-shared-file-"));
-  const source = join(directory, "source");
-  const target = join(directory, "target");
-  await mkdir(source);
-  await mkdir(target);
-  try {
-    const hash = await addSong(source, "Shared File", 123);
-    await addSong(target, "Fixture Track", 900001);
-    const realm = new Realm({
-      path: join(source, "client.realm"),
-      schema: Schema,
-      schemaVersion: 52,
-    });
-    try {
-      realm.write(() => {
-        const set = realm.objects("BeatmapSet")[0] as unknown as {
-          Files: Array<{ Filename: string; File: { Hash: string } }>;
-        };
-        set.Files.push({ Filename: "copy.mp3", File: set.Files[0].File });
-      });
-    } finally {
-      realm.close();
-    }
+test("imports multiple sets selected by set and beatmap IDs or hashes", async (t) => {
+  const { source, target } = await libraries(t);
+  await addSong(source, "Set ID", 123, { map: { OnlineID: 1001 } });
+  await addSong(source, "Map ID", 124, { map: { OnlineID: 1002 } });
+  await addSong(source, "Map MD5", 125, { map: { MD5Hash: "a".repeat(32) } });
+  await addSong(source, "Set Hash", 126, { set: { Hash: "b".repeat(64) } });
+  await addSong(source, "Unselected", 127);
 
-    assert.equal(await addTestTracks(source, target, { onlineIds: [123] }), 1);
-    const imported = new Realm({
-      path: join(target, "client.realm"),
-      schema: Schema,
-      schemaVersion: 52,
-    });
-    try {
-      const set = imported
-        .objects("BeatmapSet")
-        .find(
-          (entry) =>
-            (entry as unknown as { OnlineID: number }).OnlineID === 123,
-        ) as unknown as {
-        Files: Array<{ Filename: string; File: { Hash: string } }>;
-      };
-      assert.deepEqual(
-        set.Files.map((file) => [file.Filename, file.File.Hash]),
-        [
-          ["audio.mp3", hash],
-          ["copy.mp3", hash],
-        ],
-      );
-    } finally {
-      imported.close();
-    }
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+  const options = {
+    onlineIds: [123, 1002],
+    hashes: ["A".repeat(32), "b".repeat(64)],
+  };
+  assert.equal(await addTestTracks(source, target, options), 4);
+  assert.deepEqual(titles(target), [
+    "Fixture Track",
+    "Map ID",
+    "Map MD5",
+    "Set Hash",
+    "Set ID",
+  ]);
 });
 
-test("adds selected installed sets without changing the source or adding duplicates", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "osu-import-test-"));
-  const source = join(directory, "source");
-  const target = join(directory, "target");
-  await mkdir(source);
-  await mkdir(target);
-  try {
-    const hash = await addSong(source, "Alpha Track", 123);
-    await addSong(source, "Beta Track", 124);
-    await addSong(target, "Fixture Track", 900001);
+test("adds selected installed sets without changing the source or adding duplicates", async (t) => {
+  const { source, target } = await libraries(t);
+  const hash = await addSong(source, "Alpha Track", 123);
+  await addSong(source, "Beta Track", 124);
+  const database = await readFile(join(source, "client.realm"));
 
-    await assert.rejects(
-      addTestTracks(source, source),
-      /cannot be the test environment/,
-    );
-    assert.equal(await addTestTracks(source, target, { query: "alpha" }), 1);
-    assert.deepEqual(
-      await readFile(hashedFilePath(target, hash)),
-      Buffer.from("Alpha Track audio"),
-    );
-    assert.equal(await addTestTracks(source, target, { query: "alpha" }), 0);
-    assert.deepEqual(
-      songTitles(target),
-      new Set(["Fixture Track", "Alpha Track"]),
-    );
-    assert.deepEqual(
-      songTitles(source),
-      new Set(["Alpha Track", "Beta Track"]),
-    );
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+  await assert.rejects(
+    addTestTracks(source, source),
+    /cannot be the test environment/,
+  );
+  assert.equal(await addTestTracks(source, target, { query: "alpha" }), 1);
+  assert.equal(
+    await readFile(hashedFilePath(target, hash), "utf8"),
+    "Alpha Track audio",
+  );
+  assert.equal(await addTestTracks(source, target, { query: "alpha" }), 0);
+  assert.deepEqual(titles(target), ["Alpha Track", "Fixture Track"]);
+  assert.deepEqual(songs(target)["Alpha Track"], songs(source)["Alpha Track"]);
+  assert.deepEqual(await readFile(join(source, "client.realm")), database);
 });
 
-test("missing source assets leave the test Realm unchanged", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "osu-import-missing-"));
-  const source = join(directory, "source");
-  const target = join(directory, "target");
-  await mkdir(source);
-  await mkdir(target);
-  try {
-    await addSong(source, "Missing Audio", 125, false);
-    await addSong(target, "Fixture Track", 900001);
-    await assert.rejects(addTestTracks(source, target), /ENOENT/);
-    assert.deepEqual(songTitles(target), new Set(["Fixture Track"]));
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+test("shares repeated files and never follows a malformed hash", async (t) => {
+  const { source, target } = await libraries(t);
+  const hash = createHash("sha256").update("Shared File audio").digest("hex");
+  const files = [
+    { Filename: "audio.mp3", File: { Hash: hash } },
+    { Filename: "copy.mp3", File: { Hash: hash } },
+    { Filename: "escape.mp3", File: { Hash: "../../../escape" } },
+    { Filename: "unlinked.mp3" },
+  ];
+  await addSong(source, "Shared File", 123, { set: { Files: files } });
+
+  assert.equal(await addTestTracks(source, target), 1);
+  assert.deepEqual(songs(target)["Shared File"].files.slice(0, 2), [
+    ["audio.mp3", hash],
+    ["copy.mp3", hash],
+  ]);
+  const assets = await readdir(join(target, "files"), {
+    recursive: true,
+    withFileTypes: true,
+  });
+  assert.equal(assets.filter((entry) => entry.isFile()).length, 2);
+});
+
+test("reads a source with a newer osu!lazer schema", async (t) => {
+  const { source, target } = await libraries(t);
+  await addSong(source, "Newer Schema", 123);
+  const path = join(source, "client.realm");
+  const current = new Realm({ path });
+  const { schema, schemaVersion } = current;
+  current.close();
+  for (const type of schema)
+    if (type.name === "BeatmapSet")
+      Object.assign(type.properties, { OnlineOffset: "int" });
+  new Realm({ path, schema, schemaVersion: schemaVersion + 1 }).close();
+
+  assert.equal(await addTestTracks(source, target), 1);
+  assert.deepEqual(titles(target), ["Fixture Track", "Newer Schema"]);
+});
+
+test("missing source assets leave the test Realm unchanged", async (t) => {
+  const { source, target } = await libraries(t);
+  const hash = await addSong(source, "Missing Audio", 125);
+  await rm(hashedFilePath(source, hash));
+  await assert.rejects(addTestTracks(source, target), /ENOENT/);
+  assert.deepEqual(titles(target), ["Fixture Track"]);
+});
+
+test("finishes a copy that an earlier import left incomplete", async (t) => {
+  const { source, target } = await libraries(t);
+  const hash = await addSong(source, "Interrupted", 126);
+  const asset = hashedFilePath(target, hash);
+  await mkdir(dirname(asset), { recursive: true });
+  await writeFile(`${asset}.partial`, "Inter");
+  assert.equal(await addTestTracks(source, target), 1);
+  assert.equal(await readFile(asset, "utf8"), "Interrupted audio");
+  assert.deepEqual(await readdir(dirname(asset)), [hash]);
 });

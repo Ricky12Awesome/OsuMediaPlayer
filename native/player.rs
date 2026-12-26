@@ -274,14 +274,14 @@ impl Player {
 
     #[cfg(test)]
     pub fn frame(&mut self, width: u32, height: u32) -> Option<Arc<RenderImage>> {
-        self.video_frame(&Arc::new(VideoView {
+        self.video_frame(VideoView {
             width,
             height,
             ..Default::default()
-        }))
+        })
     }
 
-    pub fn video_frame(&mut self, view: &Arc<VideoView>) -> Option<Arc<RenderImage>> {
+    pub fn video_frame(&mut self, view: VideoView) -> Option<Arc<RenderImage>> {
         match self.video.as_mut()?.frame(view) {
             Ok(frame) => frame,
             Err(error) => {
