@@ -6,6 +6,8 @@ mod debug;
 mod engine;
 mod input;
 mod library;
+#[cfg(target_os = "linux")]
+mod linux;
 mod model;
 mod player;
 mod prefs;
@@ -20,7 +22,11 @@ use gpui::{
     size,
 };
 use include_dir::{Dir, include_dir};
-use std::{borrow::Cow, path::PathBuf, sync::atomic::AtomicBool, time::Instant};
+use std::{borrow::Cow, ffi::OsString, path::PathBuf, sync::atomic::AtomicBool, time::Instant};
+
+const USAGE: &str = "\
+osu-media-player [--library DIRECTORY] [--cache-dir DIRECTORY] [--mute] [--headless]
+Headless loads the library, builds the index and exits without opening a window or audio device.";
 
 struct Assets;
 static ICONS: Dir = include_dir!("$CARGO_MANIFEST_DIR/native/assets/icons");
@@ -63,6 +69,33 @@ struct Options {
     cache: Option<PathBuf>,
 }
 
+impl Options {
+    /// Returns `None` when the arguments ask for help.
+    fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Self>> {
+        let mut options = Self::default();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            match arg.to_str() {
+                Some("--headless") => options.headless = true,
+                Some("--mute") => options.mute = true,
+                Some(name @ "--library") => options.library = Some(directory(name, args.next())?),
+                Some(name @ "--cache-dir") => options.cache = Some(directory(name, args.next())?),
+                Some("--help" | "-h") => return Ok(None),
+                _ => bail!("Unexpected argument {arg:?}"),
+            }
+        }
+        Ok(Some(options))
+    }
+}
+
+fn directory(option: &str, value: Option<OsString>) -> Result<PathBuf> {
+    // A forgotten value must not swallow the next option or select the current directory.
+    let value = value
+        .filter(|value| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"-"))
+        .with_context(|| format!("{option} needs a directory"))?;
+    Ok(std::path::absolute(value)?)
+}
+
 fn player_window_options(bounds: Bounds<Pixels>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -75,134 +108,49 @@ fn player_window_options(bounds: Bounds<Pixels>) -> WindowOptions {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn gtk_cursor_theme(settings: &str) -> Option<&str> {
-    settings.lines().find_map(|line| {
-        let (key, value) = line.split_once('=')?;
-        let name = value.trim().trim_matches('"');
-        (key.trim() == "gtk-cursor-theme-name"
-            && !matches!(name, "" | "." | "..")
-            && !name.contains(['/', '\0']))
-        .then_some(name)
-    })
-}
-
-#[cfg(target_os = "linux")]
-fn fallback_cursor_theme() -> Option<String> {
-    // GPUI uses the compositor where possible. Its Xcursor fallback doesn't
-    // read GTK settings on desktops that omit XCURSOR_THEME.
-    if std::env::var_os("XCURSOR_THEME").is_some_and(|name| !name.is_empty()) {
-        return None;
-    }
-    let config = dirs::config_dir()?;
-    for path in ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
-        if let Ok(settings) = std::fs::read_to_string(config.join(path))
-            && let Some(name) = gtk_cursor_theme(&settings)
-        {
-            return Some(name.to_owned());
-        }
-    }
-    None
-}
-
-#[cfg(all(test, target_os = "linux"))]
-#[test]
-fn gtk_pointer_theme_uses_the_cursor_setting() {
-    let config = "[Settings]\ngtk-theme-name=Dark\ngtk-cursor-theme-name = \"Breeze Light\"\n";
-    assert_eq!(gtk_cursor_theme(config), Some("Breeze Light"));
-    assert_eq!(gtk_cursor_theme("gtk-cursor-theme-size=24"), None);
-    assert_eq!(gtk_cursor_theme("gtk-cursor-theme-name=../theme"), None);
-}
-
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn configure_allocator() {
-    // Large temporary artwork and video buffers otherwise raise glibc's adaptive
-    // mmap threshold. Each worker can then retain several decoded images in its heap.
-    let tunables = std::env::var("GLIBC_TUNABLES").unwrap_or_default();
-    for (option, value, variable, tunable) in [
-        (
-            libc::M_MMAP_THRESHOLD,
-            512 * 1024,
-            "MALLOC_MMAP_THRESHOLD_",
-            "glibc.malloc.mmap_threshold=",
-        ),
-        (
-            libc::M_ARENA_MAX,
-            4,
-            "MALLOC_ARENA_MAX",
-            "glibc.malloc.arena_max=",
-        ),
-    ] {
-        if std::env::var_os(variable).is_none()
-            && !tunables.split(':').any(|v| v.starts_with(tunable))
-        {
-            // SAFETY: called once before starting any GPUI or playback workers.
-            unsafe { libc::mallopt(option, value) };
-        }
-    }
+/// Loads the library, builds the index and reports how long both took.
+fn index(options: Options) -> Result<()> {
+    let start = Instant::now();
+    let path = options
+        .library
+        .context("Supply --library DIRECTORY for headless indexing")?;
+    let cache = options.cache.unwrap_or_else(prefs::cache_path);
+    let model::Library {
+        songs,
+        collection_names,
+    } = library::load(&path, &cache, &AtomicBool::new(false), |_, _| {})
+        .with_context(|| format!("Could not index {}", path.display()))?;
+    let indexed = start.elapsed();
+    let order = query::query(
+        &songs,
+        &query::Query {
+            sort: "title".into(),
+            ..Default::default()
+        },
+    );
+    let collections = query::collection_facets(&songs, collection_names);
+    let tags = query::facets(&songs, false);
+    println!(
+        "{} songs, {} collections, {} tags. Library and cache {:.2?}, including sort and facets {:.2?}",
+        order.len(),
+        collections.len(),
+        tags.len(),
+        indexed,
+        start.elapsed()
+    );
+    Ok(())
 }
 
 fn main() -> Result<()> {
-    let start = Instant::now();
-    let mut options = Options::default();
-    let mut args = std::env::args_os().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--headless") => options.headless = true,
-            Some("--mute") => options.mute = true,
-            Some("--library") => {
-                options.library = Some(std::path::absolute(
-                    args.next().context("Missing library path")?,
-                )?)
-            }
-            Some("--cache-dir") => {
-                options.cache = Some(args.next().context("Missing cache directory")?.into())
-            }
-            Some("--help" | "-h") => {
-                println!(
-                    "osu-media-player [--library DIRECTORY] [--cache-dir DIRECTORY] [--mute] [--headless]\nHeadless loads the library, builds the index and exits without opening a window or audio device."
-                );
-                return Ok(());
-            }
-            _ => bail!("Unexpected argument {arg:?}"),
-        }
-    }
-    if options.headless {
-        let path = options
-            .library
-            .context("Supply --library DIRECTORY for headless indexing")?;
-        let cache = options.cache.unwrap_or_else(prefs::cache_path);
-        let crate::model::Library {
-            songs,
-            collection_names,
-        } = library::load(&path, &cache, &AtomicBool::new(false), |_, _| {})?;
-        let indexed = start.elapsed();
-        let order = query::query(
-            &songs,
-            &query::Query {
-                sort: "title".into(),
-                ..Default::default()
-            },
-        );
-        let collections = query::collection_facets(&songs, collection_names);
-        let tags = query::facets(&songs, false);
-        println!(
-            "{} songs, {} collections, {} tags. Library and cache {:.2?}, including sort and facets {:.2?}",
-            order.len(),
-            collections.len(),
-            tags.len(),
-            indexed,
-            start.elapsed()
-        );
+    let Some(options) = Options::parse(std::env::args_os().skip(1))? else {
+        println!("{USAGE}");
         return Ok(());
+    };
+    if options.headless {
+        return index(options);
     }
     #[cfg(target_os = "linux")]
-    if let Some(theme) = fallback_cursor_theme() {
-        // SAFETY: still single-threaded, before starting GPUI or any workers.
-        unsafe { std::env::set_var("XCURSOR_THEME", theme) };
-    }
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    configure_allocator();
+    linux::prepare()?;
     let startup = app::Startup::prepare(options);
     gpui_platform::application()
         .with_assets(Assets)
@@ -215,12 +163,54 @@ fn main() -> Result<()> {
             })
             .detach();
             let bounds = Bounds::centered(None, size(px(1440.), px(920.)), cx);
-            cx.open_window(player_window_options(bounds), move |window, cx| {
+            let window = cx.open_window(player_window_options(bounds), move |window, cx| {
                 window.set_window_title("OsuMediaPlayer");
                 cx.new(|cx| app::Music::new(window, cx, startup))
+            });
+            cx.spawn(async move |_| {
+                // No window means nothing would ever close and quit the app.
+                if let Err(error) = window.await {
+                    eprintln!("Error: Could not open the player window: {error:#}");
+                    std::process::exit(1);
+                }
             })
-            .detach_and_log_err(cx);
+            .detach();
             cx.activate(true);
         });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Option<Options>> {
+        Options::parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn options_accept_directories_in_any_order() -> Result<()> {
+        let options = parse(&["--cache-dir", "cache", "--mute", "--library", "/osu"])?.unwrap();
+        assert!(options.mute && !options.headless);
+        assert_eq!(options.library, Some(std::path::absolute("/osu")?));
+        assert_eq!(options.cache, Some(std::env::current_dir()?.join("cache")));
+        // The development script passes its own library before the caller's arguments.
+        let options = parse(&["--library", "/first", "--library", "/second"])?.unwrap();
+        assert_eq!(options.library, Some(std::path::absolute("/second")?));
+        assert!(parse(&["--mute", "--help"])?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn options_reject_missing_directories_and_unknown_arguments() {
+        for option in ["--library", "--cache-dir"] {
+            assert!(parse(&[option]).is_err());
+            for value in ["", "--headless", "--mute", "--help", "-h"] {
+                assert!(parse(&[option, value]).is_err(), "{option} {value:?}");
+            }
+        }
+        for argument in ["", "--nope", "/osu", "--library=/osu"] {
+            assert!(parse(&[argument]).is_err(), "{argument:?}");
+        }
+    }
 }
