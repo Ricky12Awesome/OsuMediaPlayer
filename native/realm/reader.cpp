@@ -92,6 +92,9 @@ bool read(const char *path, Emit emit, void *context)
     DBOptions options;
     options.no_create = true;
     options.allow_file_format_upgrade = false;
+    // Core also copies a database before upgrading it, and deletes such copies once they are old.
+    options.backup_at_file_format_change = false;
+    options.to_be_deleted.clear();
     auto db = DB::create(make_in_realm_history(), path, options);
     auto snapshot = db->start_read();
     Record record;

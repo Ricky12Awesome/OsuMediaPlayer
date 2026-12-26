@@ -1,7 +1,7 @@
 use super::{Progress, check_cancel, media_path};
 use crate::model::{BeatmapSearchData, Library, RealmOrder, Song};
 use crate::query::compare_names;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use bincode::Options as _;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::{
     collections::HashMap,
     ffi::{CString, c_char, c_int, c_void},
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, BufWriter, Write},
+    io::{BufRead, BufReader, BufWriter, Read, Write},
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::Path,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
@@ -365,12 +365,33 @@ unsafe extern "C" fn receive(
     }
 }
 
+// Opening a database registers us with a running osu!, so that it keeps the data we
+// are reading. It also lets Realm Core initialize an empty file, and move an old backup
+// over a database whose format it does not know. Reject both before Core sees them.
+fn check_format(database: &Path) -> Result<()> {
+    const SUPPORTED: u8 = 24;
+    let mut header = [0; 24];
+    let complete = File::open(database)?.read_exact(&mut header).is_ok();
+    ensure!(
+        complete && &header[16..20] == b"T-DB",
+        "The file is empty or not a Realm database."
+    );
+    // Two format numbers follow the signature. The last byte selects the current one.
+    let format = header[20 + usize::from(header[23] & 1)];
+    ensure!(
+        format == SUPPORTED,
+        "The database uses Realm file format {format}. This version of OsuMediaPlayer reads format {SUPPORTED}."
+    );
+    Ok(())
+}
+
 pub(super) fn read(
     root: &Path,
     database: &Path,
     cancel: &AtomicBool,
     progress: &Progress<'_>,
 ) -> Result<(usize, Library)> {
+    check_format(database).with_context(|| format!("Reading {}", database.display()))?;
     #[cfg(unix)]
     let path = {
         use std::os::unix::ffi::OsStrExt;

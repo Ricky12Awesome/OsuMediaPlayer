@@ -89,19 +89,22 @@ fn check_cancel(cancel: &AtomicBool) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn reads_and_caches_synthetic_realm() -> Result<()> {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/environment");
-        let database = fixture.join("client.realm");
-        if !database.try_exists()? {
-            eprintln!("Run npm run test:environment to generate the synthetic Realm fixture");
-            return Ok(());
-        }
+    fn copy_fixture(root: &Path) -> Result<PathBuf> {
+        fs::create_dir_all(root)?;
+        let database = root.join("client.realm");
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/environment/client.realm"),
+            &database,
+        )?;
+        Ok(database)
+    }
 
+    #[test]
+    #[ignore = "requires the generated tests/environment fixture"]
+    fn reads_and_caches_synthetic_realm() -> Result<()> {
         let work = tempfile::tempdir()?;
         let root = work.path().join("osu fixture é");
-        fs::create_dir(&root)?;
-        fs::copy(database, root.join("client.realm"))?;
+        copy_fixture(&root)?;
         let cache = work.path().join("cache");
         let cancel = AtomicBool::new(false);
         let cold = load(&root, &cache, &cancel, |_, _| {})?;
@@ -125,6 +128,60 @@ mod tests {
         let (records, cached) = reader::read_cache(&cache, &stamp).unwrap();
         assert!(records >= 4);
         assert_eq!(bincode::serialize(&cold)?, bincode::serialize(&cached)?);
+        Ok(())
+    }
+
+    // Realm Core maintains backups next to a database. None of that may happen to osu!'s.
+    #[test]
+    #[ignore = "requires the generated tests/environment fixture"]
+    fn loading_leaves_the_database_and_its_backups_alone() -> Result<()> {
+        const NEWER: u8 = 25;
+        const CURRENT: u8 = 24;
+        const OLDER: u8 = 23;
+        for format in [NEWER, CURRENT, OLDER] {
+            let work = tempfile::tempdir()?;
+            let database = copy_fixture(work.path())?;
+            let mut bytes = fs::read(&database)?;
+            assert_eq!(bytes[20..22], [CURRENT, CURRENT]);
+            bytes[20..22].fill(format);
+            fs::write(&database, &bytes)?;
+            let year_ago =
+                std::time::SystemTime::now() - std::time::Duration::from_secs(365 * 86_400);
+            let backups =
+                [CURRENT, 22].map(|v| work.path().join(format!("client.v{v}.backup.realm")));
+            for backup in &backups {
+                fs::write(backup, b"backup")?;
+                fs::File::options()
+                    .write(true)
+                    .open(backup)?
+                    .set_modified(year_ago)?;
+            }
+
+            let result = load(
+                work.path(),
+                &work.path().join("cache"),
+                &AtomicBool::new(false),
+                |_, _| {},
+            );
+            assert_eq!(result.is_ok(), format == CURRENT, "format {format}");
+            assert!(fs::read(&database)? == bytes, "format {format}");
+            for backup in &backups {
+                assert_eq!(fs::read(backup)?, b"backup", "format {format}");
+            }
+            assert!(!work.path().join("client.v23.backup.realm").exists());
+            assert!(!work.path().join("client.realm.backup-log").exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_database_stays_empty() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let database = work.path().join("client.realm");
+        fs::write(&database, b"")?;
+        let cache = work.path().join("cache");
+        assert!(load(work.path(), &cache, &AtomicBool::new(false), |_, _| {}).is_err());
+        assert_eq!(fs::metadata(&database)?.len(), 0);
         Ok(())
     }
 }
