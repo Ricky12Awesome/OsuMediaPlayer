@@ -1,32 +1,84 @@
 use super::*;
 
-fn grain() -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let tile = artwork::grain();
-            let mut y = bounds.top();
-            while y < bounds.bottom() {
-                let mut x = bounds.left();
-                while x < bounds.right() {
-                    let cell = Bounds::new(point(x, y), size(px(250.), px(250.)));
-                    let _ = window.paint_image(
-                        bounds,
-                        cell,
-                        Default::default(),
-                        tile.clone(),
-                        0,
-                        false,
-                    );
-                    x += px(250.);
+// Add letter spacing while preserving the shaping engine's glyph clusters.
+#[derive(IntoElement)]
+struct Tracked {
+    text: SharedString,
+    spacing: f32,
+    max_width: Option<Pixels>,
+}
+impl RenderOnce for Tracked {
+    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        let style = w.text_style();
+        let font_size = style.font_size.to_pixels(w.rem_size());
+        let line_height = w.line_height();
+        let run = TextRun {
+            len: self.text.len(),
+            font: style.font(),
+            color: style.color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        if self.text.contains('\n') {
+            return div().child(self.text).into_any_element();
+        }
+        let mut line = w
+            .text_system()
+            .shape_line(self.text.clone(), font_size, &[run], None);
+        let mut runs = line.runs.clone();
+        let mut advance = px(0.);
+        let mut previous = None;
+        for run in &mut runs {
+            let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+            for glyph in &mut glyphs {
+                if previous.is_some_and(|i| i != glyph.index) {
+                    advance += font_size * self.spacing;
                 }
-                y += px(250.);
+                previous = Some(glyph.index);
+                glyph.position.x += advance;
             }
-        },
-    )
-    .absolute()
-    .inset_0()
-    .size_full()
+            run.glyphs = ShapedGlyphs::from_vec(glyphs);
+        }
+        let width = (line.width + advance).max(px(0.));
+        if self.max_width.is_some_and(|max| width > max) {
+            return div().child(self.text).into_any_element();
+        }
+        *line = Arc::new(LineLayout {
+            width,
+            font_size,
+            runs,
+            ascent: line.ascent,
+            descent: line.descent,
+            len: line.len,
+        });
+        let align = style.text_align;
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let _ = line.paint(
+                    bounds.origin,
+                    line_height,
+                    align,
+                    Some(bounds.size.width),
+                    window,
+                    cx,
+                );
+            },
+        )
+        .h(line_height)
+        .w(width)
+        .into_any_element()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct DebugPanel {
+    rows: Vec<(String, String)>,
+    pub timestamps: Vec<String>,
+    task: Option<Task<()>>,
+    copied: Option<String>,
+    copy_timer: Option<Task<()>>,
 }
 
 impl Music {
@@ -42,15 +94,11 @@ impl Music {
             self.palette = Theme::default();
             return;
         };
-        let (blur, style, direction) = (
-            self.prefs.blur,
-            self.prefs.blur_style.clone(),
-            self.prefs.direction.clone(),
-        );
+        let blur = self.prefs.background_blur();
         self.hero_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { artwork::load(&path, blur, &style, &direction) })
+                .spawn(async move { artwork::load(&path, blur) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(old) = this.hero.take() {
@@ -67,10 +115,10 @@ impl Music {
         }));
     }
     pub(super) fn load_debug(&mut self, cx: &mut Cx) {
-        self.debug_task = None;
-        self.copied = None;
-        self.copy_timer = None;
-        self.debug_rows.clear();
+        self.debug.task = None;
+        self.debug.copied = None;
+        self.debug.copy_timer = None;
+        self.debug.rows.clear();
         if !self.prefs.debug {
             return;
         }
@@ -78,26 +126,26 @@ impl Music {
             return;
         };
         let root = self.root.clone();
-        self.debug_task = Some(cx.spawn(async move |this, cx| {
+        self.debug.task = Some(cx.spawn(async move |this, cx| {
             let rows = cx
                 .background_executor()
                 .spawn(async move { crate::debug::rows(&song, &root) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.debug_rows = rows;
+                this.debug.rows = rows;
                 cx.notify();
             });
         }));
     }
     fn copy_debug(&mut self, label: String, text: String, cx: &mut Cx) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.copied = Some(label);
-        self.copy_timer = Some(cx.spawn(async move |this, cx| {
+        self.debug.copied = Some(label);
+        self.debug.copy_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(900))
                 .await;
             let _ = this.update(cx, |s, cx| {
-                s.copied = None;
+                s.debug.copied = None;
                 cx.notify();
             });
         }));
@@ -134,10 +182,10 @@ impl Music {
             .text_color(white())
             .overflow_y_scroll()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children(self.debug_rows.iter().enumerate().map(|(i, (key, value))| {
+            .children(self.debug.rows.iter().enumerate().map(|(i, (key, value))| {
                 let text = value.clone();
                 let label = key.clone();
-                let copied = self.copied.as_ref() == Some(key);
+                let copied = self.debug.copied.as_ref() == Some(key);
                 row()
                     .flex_shrink_0()
                     .gap(r(5.))
@@ -161,13 +209,14 @@ impl Music {
                         .min_w_0()
                         .flex_shrink(1.)
                         .when(value == "none", |d| d.opacity(0.4))
-                        .when(key == "video source", |d| d.text_color(rgb(0xff66aa)))
-                        .hover(|s| s.underline().text_color(rgb(0xffd7e9)))
+                        .when(key == "video source", |d| d.text_color(theme(cx).bright))
+                        .hover(|s| s.underline())
                         .child(div().truncate().child(value.clone())),
                     )
             }))
             .children(
-                self.timestamps
+                self.debug
+                    .timestamps
                     .iter()
                     .enumerate()
                     .map(|(i, t)| div().child(format!("{}. {t}", i + 1))),
@@ -182,7 +231,7 @@ impl Music {
                     .pt(r(8.))
                     .child(
                         button("add-time", cx, |s, _, _| {
-                            s.timestamps.push(format!(
+                            s.debug.timestamps.push(format!(
                                 "{}:{:06.3}",
                                 (s.position / 60.) as usize,
                                 s.position % 60.
@@ -193,13 +242,13 @@ impl Music {
                     )
                     .child(
                         button("copy-list", cx, |s, _, cx| {
-                            if !s.timestamps.is_empty() {
-                                s.copy_debug("timestamps".into(), s.timestamps.join("\n"), cx)
+                            if !s.debug.timestamps.is_empty() {
+                                s.copy_debug("timestamps".into(), s.debug.timestamps.join("\n"), cx)
                             }
                         })
-                        .map(|d| timestamp_action(d, self.timestamps.is_empty()))
+                        .map(|d| timestamp_action(d, self.debug.timestamps.is_empty()))
                         .child(
-                            if self.copied.as_deref() == Some("timestamps") {
+                            if self.debug.copied.as_deref() == Some("timestamps") {
                                 "Copied"
                             } else {
                                 "Copy list"
@@ -207,134 +256,150 @@ impl Music {
                         ),
                     )
                     .child(
-                        button("clear-times", cx, |s, _, _| s.timestamps.clear())
-                            .map(|d| timestamp_action(d, self.timestamps.is_empty()))
+                        button("clear-times", cx, |s, _, _| s.debug.timestamps.clear())
+                            .map(|d| timestamp_action(d, self.debug.timestamps.is_empty()))
                             .child("Clear"),
                     ),
             )
     }
-    pub(super) fn caption_edge(&self) -> f32 {
-        if self.fullscreen { 22. } else { 16. }
+
+    /// The song's names over the artwork. Shading behind them grows with the text, so
+    /// they stay readable on any image without darkening the rest of it.
+    fn caption(&self, song: &Song, cx: &Cx) -> Div {
+        let (x, y) = self.prefs.caption_position.anchor();
+        let motion = &self.motion.caption;
+        let stage = self
+            .stage_bounds
+            .get()
+            .size
+            .map(|n| f32::from(n) / self.zoom);
+        let size = (stage.width.min(stage.height * 1.8) * 0.048).clamp(22., 64.);
+        let artist = (size * 0.42).clamp(14., 22.);
+        let edge = caption_edge(stage.width);
+        let fade = edge + size * 3.5;
+        let shade = |angle: f32| {
+            linear_gradient(
+                angle,
+                linear_color_stop(black().opacity(0.6), 0.2),
+                linear_color_stop(transparent_black(), 1.),
+            )
+        };
+        let area = col().absolute().left_0().right_0().p(r(edge));
+        let area = if y == 0. {
+            area.top_0().pb(r(fade)).bg(shade(180.))
+        } else if y == 1. {
+            let covered = if self.fullscreen {
+                self.transport_inset()
+            } else {
+                0.
+            };
+            area.bottom_0()
+                .pt(r(fade))
+                .pb(r(edge + covered))
+                .bg(shade(0.))
+        } else {
+            area.top_0()
+                .bottom_0()
+                .justify_center()
+                .when(x == 0., |d| d.bg(shade(90.)))
+                .when(x == 1., |d| d.bg(shade(270.)))
+        };
+        area.child(
+            col()
+                .w_full()
+                .relative()
+                .items_start()
+                .when(x == 0.5, |d| d.text_center().items_center())
+                .when(x == 1., |d| d.text_right().items_end())
+                .top(motion.offset.y)
+                .left(motion.offset.x)
+                .opacity(motion.opacity)
+                .cursor(if matches!(self.drag, Some(Drag::Caption { .. })) {
+                    CursorStyle::ClosedHand
+                } else {
+                    CursorStyle::OpenHand
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.drag = Some(Drag::Caption {
+                            start: event.position,
+                            offset: None,
+                        });
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    col()
+                        .relative()
+                        .max_w_full()
+                        .child(read_bounds(motion.bounds.clone()))
+                        .text_color(white())
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BLACK)
+                                .text_size(r(size))
+                                .line_height(r(size * 1.15))
+                                .line_clamp(2)
+                                .text_ellipsis()
+                                .child(Tracked {
+                                    text: self.prefs.title(song).to_owned().into(),
+                                    spacing: -0.03,
+                                    max_width: Some(px((stage.width - edge * 2.) * self.zoom)),
+                                }),
+                        )
+                        .child(
+                            div()
+                                .mt(r(4.))
+                                .text_size(r(artist))
+                                .line_height(r(artist * 1.4))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(white().opacity(0.9))
+                                .truncate()
+                                .child(self.prefs.artist(song).to_owned()),
+                        )
+                        .when(!song.source.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .mt(r(2.))
+                                    .small()
+                                    .text_color(white().opacity(0.75))
+                                    .truncate()
+                                    .child(song.source.clone()),
+                            )
+                        }),
+                ),
+        )
     }
 
-    fn caption(&self, cx: &Cx) -> Div {
-        let pos = &self.prefs.caption_position;
-        let motion = &self.motion.caption;
-        let song = self.song();
-        let title = song
-            .map(|s| self.prefs.title(s))
-            .unwrap_or("A little more rhythm.");
-        let artist = song
-            .map(|s| self.prefs.artist(s))
-            .unwrap_or("Your osu! song list. A whole new way to listen.");
-        let width = self.width();
-        let size = if self.fullscreen {
-            (width * 0.045).clamp(32., 76.)
-        } else if width <= 400. {
-            25.
-        } else if self.small() {
-            30.
-        } else if width <= 850. {
-            26.
-        } else if width <= 1100. {
-            31.
-        } else if self.height() <= 760. {
-            29.
-        } else if width >= 1550. {
-            48.
-        } else {
-            (width * 0.03).clamp(25., 44.)
+    /// Snaps a dragged caption to the nearest anchor and slides it there.
+    pub(super) fn drop_caption(&mut self, p: Point<Pixels>, cx: &mut Cx) {
+        let stage = self.stage_bounds.get();
+        let ratio = |n: Pixels, start: Pixels, length: Pixels| {
+            ((n - start) / length.max(px(1.))).clamp(0., 1.)
         };
-        let edge = self.caption_edge();
-        col()
-            .absolute()
-            .inset_0()
-            .p(r(edge))
-            .when(pos.starts_with("bottom"), |d| {
-                d.justify_end().when(self.fullscreen, |d| {
-                    d.pb(r(
-                        edge + self.transport_height() * self.motion.transport.fraction
-                    ))
-                })
-            })
-            .when(pos == "left-center" || pos == "right-center", |d| {
-                d.justify_center()
-            })
-            .child(
-                col()
-                    .w_full()
-                    .relative()
-                    .items_start()
-                    .when(pos.contains("right"), |d| d.text_right().items_end())
-                    .when(pos == "top-center" || pos == "bottom-center", |d| {
-                        d.text_center().items_center()
-                    })
-                    .top(motion.offset.y)
-                    .left(motion.offset.x)
-                    .opacity(motion.opacity)
-                    .cursor(if matches!(self.drag, Some(Drag::Caption { .. })) {
-                        CursorStyle::ClosedHand
-                    } else {
-                        CursorStyle::OpenHand
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                            this.drag = Some(Drag::Caption {
-                                start: event.position,
-                                offset: None,
-                            });
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .child(
-                        col()
-                            .relative()
-                            .max_w_full()
-                            .child(read_bounds(motion.bounds.clone()))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::BLACK)
-                                    .text_size(r(size))
-                                    .line_height(r(size * 1.13))
-                                    .mb(r(10.))
-                                    .child(Tracked {
-                                        text: title.to_owned().into(),
-                                        spacing: -0.04,
-                                        max_width: Some(
-                                            self.stage_bounds.get().size.width
-                                                - px(edge * 2. * self.zoom),
-                                        ),
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_color(rgb(0xd7c9dc))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .when(self.fullscreen, |d| {
-                                        d.text_size(r((width * 0.014).clamp(16., 21.)))
-                                    })
-                                    .line_height(r(24.))
-                                    .child(artist.to_owned()),
-                            )
-                            .when_some(song.filter(|s| !s.source.is_empty()), |d, s| {
-                                d.child(
-                                    div()
-                                        .mt(r(6.))
-                                        .text_color(rgb(0xb5a5bf))
-                                        .child(s.source.clone()),
-                                )
-                            }),
-                    ),
-            )
+        let position = prefs::CaptionPosition::nearest(
+            ratio(p.x, stage.left(), stage.size.width),
+            ratio(p.y, stage.top(), stage.size.height),
+        );
+        let (x, y) = position.anchor();
+        let caption = self.motion.caption.bounds.get().size;
+        let edge = px(caption_edge(f32::from(stage.size.width) / self.zoom) * self.zoom);
+        let covered = if self.fullscreen && y == 1. {
+            px(self.transport_inset() * self.zoom)
+        } else {
+            px(0.)
+        };
+        let origin = point(
+            stage.left() + edge + (stage.size.width - edge * 2. - caption.width) * x,
+            stage.top() + edge + (stage.size.height - edge * 2. - caption.height) * y - covered,
+        );
+        self.motion.caption.settle(origin, cx);
+        self.prefs.caption_position = position;
     }
-    pub(super) fn stage(&mut self, w: &Window, cx: &Cx) -> Div {
-        let t = self.theme();
-        let p = &self.prefs;
-        let b = self.stage_bounds.get();
-        let scale = w.scale_factor();
-        // Keep the existing video texture during a panel slide. Reconfigure
-        // libmpv once the stage reaches its final size.
+
+    /// Tells the engine what to render, once the stage has settled on a size.
+    fn update_view(&mut self, w: &Window) {
         let moving = [
             &self.motion.list,
             &self.motion.settings,
@@ -342,75 +407,51 @@ impl Music {
         ]
         .iter()
         .any(|m| m.fraction > 0. && m.fraction < 1.);
-        let width = (f32::from(b.size.width) * scale).clamp(1., 4096.) as u32;
-        let height = (f32::from(b.size.height) * scale).clamp(1., 4096.) as u32;
+        let pixels = |n: Pixels| (f32::from(n) * w.scale_factor()).clamp(1., 4096.) as u32;
+        let size = self.stage_bounds.get().size.map(pixels);
+        // Keep the existing video texture while a panel slides.
         let (width, height) = match &self.view {
-            Some((w, h, ..)) if moving => (*w, *h),
-            _ => (width, height),
+            Some(view) if moving => (view.video.width, view.video.height),
+            _ => (size.width, size.height),
         };
-        let fft_size = if p.visualizer.enabled {
-            p.visualizer.fft_size
-        } else {
-            0
-        };
-        let view = (
-            width,
-            height,
-            !self.fullscreen,
-            p.blur,
-            p.blur_style.clone(),
-            p.direction.clone(),
-            fft_size,
-        );
-        if self.view.as_ref() != Some(&view) {
-            self.send(Command::View {
+        let view = engine::View {
+            video: engine::VideoView {
                 width,
                 height,
                 cover: !self.fullscreen,
-                blur: p.blur,
-                style: p.blur_style.clone(),
-                direction: p.direction.clone(),
-                fft_size,
-            });
+                blur: self.prefs.background_blur(),
+            },
+            fft_size: if self.prefs.visualizer.enabled {
+                self.prefs.visualizer.fft_size
+            } else {
+                0
+            },
+        };
+        if self.view != Some(view) {
+            self.send(Command::View(view));
             self.view = Some(view);
         }
-        let stage = self.stage_bounds.clone();
+    }
+
+    pub(super) fn stage(&mut self, w: &Window, cx: &Cx) -> Div {
+        self.update_view(w);
+        let t = theme(cx);
+        let p = &self.prefs;
+        let bounds = self.stage_bounds.clone();
         let owner = cx.entity_id();
-        let full = self.fullscreen;
-        let small = self.small();
-        let mut panel = div()
+        let layer = |image| {
+            img(image)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+        };
+        let mut stage = div()
             .relative()
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .when(self.small(), |s| {
-                s.h(r(((self.height()
-                    - 13.
-                    - if self.fullscreen {
-                        0.
-                    } else {
-                        self.transport_height() * self.motion.transport.fraction
-                    })
-                    * 0.42
-                    - 4.)
-                    .max(160.)))
-                    .w_full()
-                    .rounded(r(15.))
-                    .border_1()
-                    .border_color(rgba(0xffffff0c))
-            })
-            .when(!self.small(), |s| s.flex_1().h_full())
             .bg(t.app)
-            .when(self.video.is_none(), |d| {
-                d.child(
-                    img(artwork::backdrop())
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Fill)
-                        .when(small, |d| d.rounded(r(14.))),
-                )
-            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, w, cx| {
@@ -424,9 +465,9 @@ impl Music {
             )
             .child(
                 canvas(
-                    move |bounds, window, _| {
-                        if stage.replace(bounds).size != bounds.size {
-                            // Layout is resolved after we send the previous size to the video worker.
+                    move |b, window, _| {
+                        if bounds.replace(b).size != b.size {
+                            // Layout resolves after the previous size went to the video worker.
                             window.on_next_frame(move |_, cx| cx.notify(owner));
                         }
                     },
@@ -436,95 +477,28 @@ impl Music {
                 .inset_0()
                 .size_full(),
             )
-            .when_some(self.hero.clone(), |s, image| {
-                s.child(
-                    img(image)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .when(small, |d| d.rounded(r(14.)))
-                        .opacity(if full { 0.92 } else { 0.9 }),
-                )
+            .when(self.hero.is_none() && self.video.is_none(), |d| {
+                d.child(layer(artwork::backdrop()).object_fit(ObjectFit::Fill))
             })
-            .when_some(self.video.clone(), |s, image| {
-                s.child(
-                    img(image)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .when(small, |d| d.rounded(r(14.)))
-                        .with_animation(
-                            ("video-fade", self.generation as usize),
-                            fade(220),
-                            |d, f| d.opacity(f),
-                        ),
-                )
+            .when_some(self.hero.clone(), |d, image| d.child(layer(image)))
+            .when_some(self.video.clone(), |d, image| {
+                d.child(layer(image).with_animation(
+                    ("video-fade", self.generation as usize),
+                    fade(220),
+                    |d, f| d.opacity(f),
+                ))
             })
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .opacity(if self.fullscreen { 0.4375 } else { 1. })
-                    .child(grain()),
-            )
-            .when(!small, |d| {
-                let mut stage = d;
-                for (left, opacity) in [
-                    (p.list_left, self.motion.list.opacity),
-                    (!p.list_left, self.motion.settings.opacity),
-                ] {
-                    if opacity > 0. {
-                        stage = stage.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .w(r(44.))
-                                .when(left, |d| d.left_0())
-                                .when(!left, |d| d.right_0())
-                                .bg(gradient(
-                                    if left { 90. } else { 270. },
-                                    black().opacity(0.075 * opacity),
-                                    transparent_black(),
-                                )),
-                        );
-                    }
-                }
-                stage
-            })
-            .when(!small && !full && self.motion.transport.opacity > 0., |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(r(34.))
-                        .bg(gradient(
-                            0.,
-                            black().opacity(0.055 * self.motion.transport.opacity),
-                            transparent_black(),
-                        )),
-                )
-            })
-            .when(p.dim > 0., |s| {
-                s.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .when(small, |d| d.rounded(r(14.)))
-                        .bg(black().opacity(p.dim / 100.)),
-                )
+            .when(p.dim > 0., |d| {
+                d.child(div().absolute().inset_0().bg(black().opacity(p.dim / 100.)))
             });
         if p.visualizer.enabled && self.playing {
-            let preview = self.color_draft.as_ref().map(|draft| {
+            // Show an unconfirmed color without saving it.
+            let preview = self.panel.color.as_ref().map(|draft| {
                 let mut settings = p.visualizer.clone();
                 draft.apply(&mut settings);
                 settings
             });
-            panel = panel.child(self.visualizer.render(
+            stage = stage.child(self.visualizer.render(
                 preview.as_ref().unwrap_or(&p.visualizer),
                 &self.spectrum,
                 &self.waveform,
@@ -532,12 +506,16 @@ impl Music {
                 t.pale,
             ));
         }
-        if p.caption {
-            panel = panel.child(self.caption(cx));
-        }
-        if p.debug && self.current.is_some() {
-            panel = panel.child(self.debug_panel(cx));
-        }
-        panel
+        stage
+            .when_some(self.song().filter(|_| p.caption), |d, song| {
+                d.child(self.caption(song, cx))
+            })
+            .when(p.debug && self.current.is_some(), |d| {
+                d.child(self.debug_panel(cx))
+            })
     }
+}
+
+fn caption_edge(width: f32) -> f32 {
+    if width < 600. { 16. } else { 24. }
 }

@@ -7,11 +7,20 @@ use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
 };
 
-use crate::model::Song;
+use crate::{model::Song, prefs::Preferences};
+
+/// The selected song and its playback state.
+pub struct NowPlaying<'a> {
+    pub song: &'a Song,
+    pub artwork: Option<&'a Path>,
+    pub position: f64,
+    pub duration: f64,
+    pub playing: bool,
+}
 
 pub struct Services {
     media: Option<MediaControls>,
-    metadata: Option<Metadata>,
+    metadata: Metadata,
     playback: Option<MediaPlayback>,
     discord: discord::Presence,
 }
@@ -36,74 +45,42 @@ impl Services {
         };
         Self {
             media,
-            metadata: None,
+            metadata: Metadata::default(),
             playback: None,
             discord: discord::Presence::default(),
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn update(
-        &mut self,
-        song: Option<&Song>,
-        artwork: Option<&Path>,
-        position: f64,
-        duration: f64,
-        playing: bool,
-        title_unicode: bool,
-        artist_unicode: bool,
-        discord: bool,
-        discord_unicode: &str,
-    ) {
-        self.discord
-            .update(song.filter(|_| discord && playing).and_then(|song| {
-                discord::Playback::new(
-                    song,
-                    position,
-                    duration,
-                    title_unicode,
-                    artist_unicode,
-                    discord_unicode,
-                )
-            }));
+    /// Publishes what changed since the last call. While playing, call this every second to
+    /// keep the reported position current.
+    pub fn update(&mut self, prefs: &Preferences, current: Option<NowPlaying>) {
+        self.discord.update(
+            current
+                .as_ref()
+                .filter(|current| prefs.discord && current.playing)
+                .and_then(|current| discord::Playback::new(prefs, current)),
+        );
         let Some(media) = self.media.as_mut() else {
             return;
         };
-        let duration = media_time(duration).filter(|duration| !duration.is_zero());
-        let playback = if song.is_some() {
-            let progress = duration.map(|duration| {
-                let seconds = position.clamp(0.0, duration.as_secs_f64());
+        let metadata = current
+            .as_ref()
+            .map(|current| Metadata::new(prefs, current))
+            .unwrap_or_default();
+        let playback = current.map_or(MediaPlayback::Stopped, |current| {
+            let progress = metadata.duration.map(|duration| {
+                let seconds = current.position.clamp(0.0, duration.as_secs_f64());
                 MediaPosition(media_time(seconds).unwrap_or_default())
             });
-            if playing {
+            if current.playing {
                 MediaPlayback::Playing { progress }
             } else {
                 MediaPlayback::Paused { progress }
             }
-        } else {
-            MediaPlayback::Stopped
-        };
-        let metadata = song.map(|song| Metadata {
-            title: localized(&song.title, song.title_unicode.as_deref(), title_unicode).into(),
-            artist: localized(&song.artist, song.artist_unicode.as_deref(), artist_unicode).into(),
-            album: if song.source.is_empty() {
-                "OsuMediaPlayer".into()
-            } else {
-                song.source.clone()
-            },
-            cover: artwork.and_then(cover_url),
-            duration,
         });
         if metadata != self.metadata {
-            let fields = metadata.as_ref().map_or(
-                MediaMetadata {
-                    title: Some(""),
-                    artist: Some(""),
-                    album: Some(""),
-                    ..MediaMetadata::default()
-                },
-                Metadata::as_media_metadata,
-            );
+            let fields = metadata.as_media_metadata();
+            // Windows rejects all of the metadata when it cannot open the cover.
             if media.set_metadata(fields.clone()).is_ok()
                 || (fields.cover_url.is_some()
                     && media
@@ -114,12 +91,24 @@ impl Services {
                         .is_ok())
             {
                 self.metadata = metadata;
+                // macOS drops the elapsed time together with the old metadata.
+                self.playback = None;
             }
         }
         if self.playback.as_ref() != Some(&playback) && media.set_playback(playback.clone()).is_ok()
         {
             self.playback = Some(playback);
         }
+    }
+
+    /// Only MPRIS clients can see and change the player's volume.
+    pub fn set_volume(&mut self, volume: f64) {
+        #[cfg(target_os = "linux")]
+        if let Some(media) = &mut self.media {
+            let _ = media.set_volume(volume);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = volume;
     }
 }
 
@@ -131,7 +120,8 @@ impl Drop for Services {
     }
 }
 
-#[derive(PartialEq)]
+/// The default clears the previous song. Windows would keep fields that are missing.
+#[derive(Default, PartialEq)]
 struct Metadata {
     title: String,
     artist: String,
@@ -141,6 +131,21 @@ struct Metadata {
 }
 
 impl Metadata {
+    fn new(prefs: &Preferences, current: &NowPlaying) -> Self {
+        let song = current.song;
+        Self {
+            title: prefs.title(song).into(),
+            artist: prefs.artist(song).into(),
+            album: if song.source.is_empty() {
+                "OsuMediaPlayer".into()
+            } else {
+                song.source.clone()
+            },
+            cover: current.artwork.and_then(cover_url),
+            duration: media_time(current.duration).filter(|duration| !duration.is_zero()),
+        }
+    }
+
     fn as_media_metadata(&self) -> MediaMetadata<'_> {
         MediaMetadata {
             title: Some(&self.title),
@@ -157,12 +162,6 @@ fn media_time(seconds: f64) -> Option<Duration> {
     (0.0..=i32::MAX as f64)
         .contains(&seconds)
         .then(|| Duration::from_secs_f64(seconds))
-}
-
-fn localized<'a>(plain: &'a str, unicode: Option<&'a str>, enabled: bool) -> &'a str {
-    unicode
-        .filter(|value| enabled && !value.is_empty())
-        .unwrap_or(plain)
 }
 
 fn cover_url(path: &Path) -> Option<String> {
@@ -195,32 +194,46 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn mpris_shutdown_with_pending_updates() -> anyhow::Result<()> {
-        use std::{process::Command, time::Instant};
+    fn mpris_reports_each_change_once_and_shuts_down_with_pending_updates() -> anyhow::Result<()> {
+        use std::{
+            io::{BufRead, BufReader, ErrorKind},
+            process::{Command, Stdio},
+            time::Instant,
+        };
 
         // Keep test metadata and transport events off the user's session bus.
-        const CHILD: &str = "OMP_PRIVATE_MPRIS_TEST";
-        if std::env::var_os(CHILD).is_none() {
-            let result = Command::new("dbus-run-session")
-                .arg("--")
-                .arg(std::env::current_exe()?)
-                .args([
-                    "--exact",
-                    "services::tests::mpris_shutdown_with_pending_updates",
-                ])
-                .env(CHILD, "1")
-                .status();
-            if matches!(&result, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        const NAME: &str =
+            "services::tests::mpris_reports_each_change_once_and_shuts_down_with_pending_updates";
+        let mut private_bus = Command::new("dbus-run-session");
+        private_bus.arg("--").arg(std::env::current_exe()?);
+        match crate::linux::tests::rerun(NAME, &mut private_bus) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
                 eprintln!("Skipping MPRIS integration test without dbus-run-session");
                 return Ok(());
             }
-            assert!(result?.success());
-            return Ok(());
+            child => {
+                if !child? {
+                    return Ok(());
+                }
+            }
         }
+
+        // The time limit ends the output below if an expected change never arrives.
+        let mut monitor = Command::new("timeout")
+            .args(["10", "dbus-monitor", "--session"])
+            .arg("type='signal',path='/org/mpris/MediaPlayer2'")
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut signals = BufReader::new(monitor.stdout.take().unwrap())
+            .lines()
+            .map_while(Result::ok);
+        assert!(
+            signals.any(|line| line.ends_with("member=NameLost")),
+            "dbus-monitor did not start"
+        );
 
         let (tx, rx) = async_channel::bounded(1);
         let mut services = Services::new(None, tx);
-        let controls = services.media.as_mut().expect("MPRIS service");
         let start = Instant::now();
         loop {
             let reply = Command::new("dbus-send")
@@ -243,6 +256,50 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(matches!(rx.try_recv(), Ok(MediaControlEvent::Toggle)));
+
+        let song = Song {
+            title: "Title".into(),
+            title_unicode: Some("曲".into()),
+            ..Song::default()
+        };
+        let mut prefs = Preferences {
+            discord: false,
+            ..Preferences::default()
+        };
+        for title_unicode in [false, false, true] {
+            prefs.title_unicode = title_unicode;
+            services.update(
+                &prefs,
+                Some(NowPlaying {
+                    song: &song,
+                    artwork: None,
+                    position: 42.0,
+                    duration: 60.0,
+                    playing: false,
+                }),
+            );
+        }
+        services.set_volume(0.25);
+        let expected = [
+            r#"string "Metadata""#,
+            r#"variant string "Title""#,
+            r#"string "PlaybackStatus""#,
+            // The repeated update changes nothing. New metadata brings the position along.
+            r#"string "Metadata""#,
+            r#"variant string "曲""#,
+            r#"string "PlaybackStatus""#,
+            r#"string "Volume""#,
+            "variant double 0.25",
+        ];
+        let changes: Vec<_> = signals
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|line| expected.contains(&line.as_str()))
+            .take(expected.len())
+            .collect();
+        assert_eq!(changes, expected);
+        monitor.kill()?;
+
+        let controls = services.media.as_mut().expect("MPRIS service");
         for seconds in 0..4 {
             controls.set_playback(MediaPlayback::Playing {
                 progress: Some(MediaPosition(Duration::from_secs(seconds))),

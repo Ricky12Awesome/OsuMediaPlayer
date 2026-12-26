@@ -1,4 +1,5 @@
 use super::ffi::{Mpv, PlaybackEvent, RenderContext, flag};
+use crate::artwork::{self, Blur};
 use anyhow::Result;
 use gpui::{ImageFrame, RenderImage};
 use std::{
@@ -17,14 +18,12 @@ struct AlignedRow {
     _bytes: [u8; 64],
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct VideoView {
     pub width: u32,
     pub height: u32,
     pub cover: bool,
-    pub blur: f32,
-    pub style: String,
-    pub direction: String,
+    pub blur: Blur,
 }
 
 pub(super) struct Video {
@@ -134,7 +133,7 @@ impl Video {
         self.in_range && self.ready
     }
 
-    pub fn frame(&mut self, view: &Arc<VideoView>) -> Result<Option<Arc<RenderImage>>> {
+    pub fn frame(&mut self, view: VideoView) -> Result<Option<Arc<RenderImage>>> {
         if self.cover != view.cover {
             self.mpv
                 .set(c"panscan", if view.cover { c"1" } else { c"0" })?;
@@ -142,7 +141,7 @@ impl Video {
         }
         let visible =
             self.visible() && (1..=8192).contains(&view.width) && (1..=8192).contains(&view.height);
-        self.renderer.frame(visible.then(|| view.clone()))
+        self.renderer.frame(visible.then_some(view))
     }
 }
 
@@ -161,7 +160,7 @@ struct Renderer {
     worker: Option<JoinHandle<()>>,
 }
 
-type Request = Option<Arc<VideoView>>;
+type Request = Option<VideoView>;
 
 #[derive(Default)]
 struct RenderState {
@@ -187,19 +186,13 @@ impl Renderer {
                         if state.closed {
                             return;
                         }
-                        state.request.clone()
+                        state.request
                     };
                     if context.updated() || previous != request {
                         // Retire hidden frames too, so delayed videos can still seek.
                         let image = if let Some(view) = &request {
                             render(&context, &mut pixels, view.width, view.height).map(|frame| {
-                                crate::artwork::blur_frame(
-                                    &frame,
-                                    view.blur,
-                                    &view.style,
-                                    &view.direction,
-                                )
-                                .unwrap_or(frame)
+                                artwork::blur_frame(&frame, view.blur).unwrap_or(frame)
                             })
                         } else {
                             render(&context, &mut pixels, 1, 1)
@@ -279,11 +272,11 @@ mod tests {
     fn plays_again_after_running_out_of_frames() {
         let path = crate::player::tests::fixture("video", ".mp4");
         let mut video = Video::new(&path, 0., 9.5).unwrap();
-        let view = Arc::new(VideoView {
+        let view = VideoView {
             width: 96,
             height: 64,
             ..Default::default()
-        });
+        };
         let mut play = |from: f64, seconds: f64| {
             let start = Instant::now();
             let mut frames = 0;
@@ -293,7 +286,7 @@ mod tests {
                 video
                     .sync(from + start.elapsed().as_secs_f64(), false)
                     .unwrap();
-                frames += usize::from(video.frame(&view).unwrap().is_some());
+                frames += usize::from(video.frame(view).unwrap().is_some());
                 thread::sleep(Duration::from_millis(4));
             }
             video.seek();

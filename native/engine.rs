@@ -1,4 +1,5 @@
-use crate::player::{Player, Snapshot, VideoView};
+pub(crate) use crate::player::VideoView;
+use crate::player::{Player, Snapshot};
 use gpui::{ImageId, RenderImage};
 use std::{
     path::PathBuf,
@@ -8,7 +9,7 @@ use std::{
 };
 
 #[derive(PartialEq)]
-pub enum Command {
+pub(crate) enum Command {
     Load {
         generation: u64,
         audio: PathBuf,
@@ -25,15 +26,7 @@ pub enum Command {
     Stop,
     Seek(f64),
     Volume(f64),
-    View {
-        width: u32,
-        height: u32,
-        cover: bool,
-        blur: f32,
-        style: String,
-        direction: String,
-        fft_size: usize,
-    },
+    View(View),
 }
 
 pub struct Update {
@@ -45,10 +38,12 @@ pub struct Update {
     pub waveform: Vec<f32>,
 }
 
-#[derive(Default, PartialEq)]
-struct View {
-    video: Arc<VideoView>,
-    fft_size: usize,
+/// What the window currently shows, so the worker prepares nothing else.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct View {
+    pub video: VideoView,
+    /// Zero while the visualizer is off.
+    pub fft_size: usize,
 }
 
 /// What the worker has yet to do. Only the newest command of each kind counts.
@@ -90,30 +85,7 @@ impl Pending {
             (Command::Pause(paused), _) => self.pause = Some(paused),
             (Command::Seek(seconds), _) => self.seek = Some(seconds),
             (Command::Volume(volume), _) => self.volume = Some(volume),
-            (
-                Command::View {
-                    width,
-                    height,
-                    cover,
-                    blur,
-                    style,
-                    direction,
-                    fft_size,
-                },
-                _,
-            ) => {
-                self.view = Some(View {
-                    video: Arc::new(VideoView {
-                        width,
-                        height,
-                        cover,
-                        blur: if blur.is_finite() { blur } else { 0.0 },
-                        style,
-                        direction,
-                    }),
-                    fft_size,
-                });
-            }
+            (Command::View(view), _) => self.view = Some(view),
         }
     }
 }
@@ -129,7 +101,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn send(&self, command: Command) {
+    pub(crate) fn send(&self, command: Command) {
         lock(&self.mailbox).push(command);
         if let Some(worker) = &self.worker {
             worker.thread().unpark();
@@ -262,7 +234,7 @@ impl Worker {
 
     fn update(&mut self) -> Update {
         let state = self.player.tick();
-        let view = &self.view.video;
+        let view = self.view.video;
         let rendered = self.player.video_frame(view);
         let visible = view.width != 0 && view.height != 0 && self.player.video_visible();
         if !visible {
@@ -507,15 +479,10 @@ mod tests {
         assert!(paused.state.paused);
         assert!(!paused.visible);
         assert!(paused.spectrum.is_empty());
-        engine.send(Command::View {
-            width: 0,
-            height: 0,
-            cover: false,
-            blur: 0.0,
-            style: String::new(),
-            direction: String::new(),
+        engine.send(Command::View(View {
             fft_size: 2048,
-        });
+            ..View::default()
+        }));
         engine.send(Command::Pause(false));
         let playing = wait(&|update| !update.spectrum.is_empty());
         assert!(playing.state.position > 0.0);

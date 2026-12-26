@@ -272,7 +272,7 @@ impl Player {
         self.video.as_ref().is_some_and(Video::visible)
     }
 
-    pub fn video_frame(&mut self, view: &Arc<VideoView>) -> Option<Arc<RenderImage>> {
+    pub fn video_frame(&mut self, view: VideoView) -> Option<Arc<RenderImage>> {
         match self.video.as_mut()?.frame(view) {
             Ok(frame) => frame,
             Err(error) => {

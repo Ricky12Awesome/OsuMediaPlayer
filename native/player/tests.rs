@@ -1,4 +1,5 @@
 use super::*;
+use crate::artwork::{Blur, BlurStyle};
 use std::{
     thread,
     time::{Duration, Instant},
@@ -25,11 +26,11 @@ pub(super) fn fixture(kind: &str, extension: &str) -> PathBuf {
 }
 
 fn frame(player: &mut Player, width: u32, height: u32) -> Option<Arc<RenderImage>> {
-    player.video_frame(&Arc::new(VideoView {
+    player.video_frame(VideoView {
         width,
         height,
         ..Default::default()
-    }))
+    })
 }
 
 fn wait(player: &mut Player, mut predicate: impl FnMut(&mut Player, Snapshot) -> bool) {
@@ -157,21 +158,23 @@ fn visualizer_tracks_audio_through_video_and_analysis_window_changes() {
         let _ = frame(player, 160, 90);
         (state.position - 7.3).abs() < 0.05 && !player.signals(8192).1.is_empty()
     });
-    let view = Arc::new(VideoView {
+    let view = VideoView {
         width: 192,
         height: 108,
         cover: true,
-        blur: 2.,
-        style: "classic".into(),
-        ..Default::default()
-    });
+        blur: Blur {
+            amount: 2.,
+            style: BlurStyle::Classic,
+            ..Default::default()
+        },
+    };
     let mut frames = 0;
     let mut previous = Vec::new();
     let mut changed = 0;
     let mut samples = 0;
     player.set_paused(false);
     wait(&mut player, |player, state| {
-        if let Some(image) = player.video_frame(&view) {
+        if let Some(image) = player.video_frame(view) {
             assert_eq!(image.as_bytes(0).unwrap().len(), 192 * 108 * 4);
             frames += 1;
         }

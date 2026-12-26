@@ -1,5 +1,112 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Style {
+    #[default]
+    Circle,
+    Ring,
+    Line,
+    #[serde(alias = "line-ripple")]
+    WireLine,
+    RippleLine,
+}
+
+impl Style {
+    pub const ALL: &[(Self, &str)] = &[
+        (Self::Circle, "Circle bars"),
+        (Self::Ring, "Ripple ring"),
+        (Self::Line, "Line bars"),
+        (Self::WireLine, "Wire line"),
+        (Self::RippleLine, "Ripple line"),
+    ];
+
+    /// Lines run along an edge or axis. The other styles wrap around a center.
+    pub fn is_line(self) -> bool {
+        matches!(self, Self::Line | Self::WireLine | Self::RippleLine)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    #[default]
+    Spectrum,
+    Waveform,
+    Energy,
+}
+
+impl Mode {
+    pub const ALL: &[(Self, &str)] = &[
+        (Self::Spectrum, "Spectrum"),
+        (Self::Waveform, "Waveform"),
+        (Self::Energy, "Loudness"),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinePosition {
+    #[default]
+    Bottom,
+    Top,
+    Left,
+    Right,
+    MiddleHorizontal,
+    MiddleVertical,
+}
+
+impl LinePosition {
+    pub const ALL: &[(Self, &str)] = &[
+        (Self::Bottom, "Bottom"),
+        (Self::Top, "Top"),
+        (Self::Left, "Left"),
+        (Self::Right, "Right"),
+        (Self::MiddleHorizontal, "Middle horizontal"),
+        (Self::MiddleVertical, "Middle vertical"),
+    ];
+
+    pub fn is_vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right | Self::MiddleVertical)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FrequencyScale {
+    #[default]
+    Log,
+    Linear,
+}
+
+impl FrequencyScale {
+    pub const ALL: &[(Self, &str)] = &[(Self::Log, "Logarithmic"), (Self::Linear, "Linear")];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColorMode {
+    #[default]
+    Theme,
+    Custom,
+}
+
+impl ColorMode {
+    pub const ALL: &[(Self, &str)] = &[(Self::Theme, "Theme"), (Self::Custom, "Custom")];
+}
+
+pub const FFT_SIZES: &[(usize, &str)] = &[
+    (256, "256"),
+    (512, "512"),
+    (1024, "1024"),
+    (2048, "2048"),
+    (4096, "4096"),
+    (8192, "8192"),
+];
+/// Zero follows the display.
+pub const FRAME_RATES: &[(usize, &str)] = &[(0, "Display"), (30, "30 FPS"), (60, "60 FPS")];
+pub const RESOLUTIONS: &[(usize, &str)] = &[(50, "50%"), (75, "75%"), (100, "100%")];
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrequencyRange {
     pub min: f32,
@@ -9,11 +116,11 @@ pub struct FrequencyRange {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
-    pub style: String,
-    pub mode: String,
-    pub line_position: String,
-    pub frequency_scale: String,
-    pub color_mode: String,
+    pub style: Style,
+    pub mode: Mode,
+    pub line_position: LinePosition,
+    pub frequency_scale: FrequencyScale,
+    pub color_mode: ColorMode,
     pub line_padding: f32,
     pub responsiveness_ms: f32,
     pub bar_width: f32,
@@ -49,11 +156,11 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            style: "circle".into(),
-            mode: "spectrum".into(),
-            line_position: "bottom".into(),
-            frequency_scale: "log".into(),
-            color_mode: "theme".into(),
+            style: Style::default(),
+            mode: Mode::default(),
+            line_position: LinePosition::default(),
+            frequency_scale: FrequencyScale::default(),
+            color_mode: ColorMode::default(),
             line_padding: 0.0,
             responsiveness_ms: 80.0,
             bar_width: 75.0,
@@ -94,9 +201,6 @@ impl Default for Settings {
 impl Settings {
     pub fn sanitize(&mut self) {
         let defaults = Self::default();
-        if self.style == "line-ripple" {
-            self.style = "wire-line".into();
-        }
         fn bounded(value: &mut f32, min: f32, max: f32, default: f32) {
             *value = if value.is_finite() {
                 value.clamp(min, max)
@@ -133,35 +237,14 @@ impl Settings {
         bounded(&mut self.beat_impact, 0.0, 100.0, defaults.beat_impact);
         bounded(&mut self.glow, 0.0, 100.0, defaults.glow);
         bounded(&mut self.opacity, 0.0, 100.0, defaults.opacity);
-        if !matches!(
-            self.style.as_str(),
-            "circle" | "ring" | "line" | "wire-line" | "ripple-line"
-        ) {
-            self.style = defaults.style;
-        }
-        if !matches!(self.mode.as_str(), "spectrum" | "waveform" | "energy") {
-            self.mode = defaults.mode;
-        }
-        if !matches!(
-            self.line_position.as_str(),
-            "bottom" | "top" | "left" | "right" | "middle-horizontal" | "middle-vertical"
-        ) {
-            self.line_position = defaults.line_position;
-        }
-        if !matches!(self.frequency_scale.as_str(), "log" | "linear") {
-            self.frequency_scale = defaults.frequency_scale;
-        }
-        if !matches!(self.color_mode.as_str(), "theme" | "custom") {
-            self.color_mode = defaults.color_mode;
-        }
-        if !matches!(self.fft_size, 256 | 512 | 1024 | 2048 | 4096 | 8192) {
-            self.fft_size = defaults.fft_size;
-        }
-        if !matches!(self.max_fps, 0 | 30 | 60) {
-            self.max_fps = defaults.max_fps;
-        }
-        if !matches!(self.resolution, 50 | 75 | 100) {
-            self.resolution = defaults.resolution;
+        for (value, choices, default) in [
+            (&mut self.fft_size, FFT_SIZES, defaults.fft_size),
+            (&mut self.max_fps, FRAME_RATES, defaults.max_fps),
+            (&mut self.resolution, RESOLUTIONS, defaults.resolution),
+        ] {
+            if !choices.iter().any(|(choice, _)| choice == value) {
+                *value = default;
+            }
         }
         self.bar_count = self.bar_count.clamp(8, 256);
         self.frequency_ranges.retain_mut(|range| {
@@ -197,20 +280,23 @@ mod tests {
 
     #[test]
     fn partial_settings_use_defaults_and_serialize_as_camel_case() {
-        let settings: Settings =
-            serde_json::from_value(json!({"positionX": 12, "barCount": 16})).unwrap();
+        let settings: Settings = serde_json::from_value(
+            json!({"positionX": 12, "barCount": 16, "style": "line-ripple"}),
+        )
+        .unwrap();
         let defaults = Settings::default();
         assert_eq!(settings.position_x, 12.0);
         assert_eq!(settings.fft_size, defaults.fft_size);
         let encoded = serde_json::to_value(settings).unwrap();
         assert_eq!(encoded["barCount"], 16);
+        // Earlier versions called this style line-ripple.
+        assert_eq!(encoded["style"], "wire-line");
         assert!(encoded.get("position_x").is_none());
     }
 
     #[test]
     fn sanitizes_ranges_numbers_choices_and_colors() {
         let mut settings = Settings {
-            style: "line-ripple".into(),
             bar_count: usize::MAX,
             fft_size: 1,
             scale: f32::NAN,
@@ -237,7 +323,6 @@ mod tests {
         assert_eq!(settings.bar_count, 256);
         assert_eq!(settings.fft_size, defaults.fft_size);
         assert_eq!(settings.scale, defaults.scale);
-        assert_eq!(settings.style, "wire-line");
         assert_eq!(settings.color1, defaults.color1);
         assert_eq!(settings.color2, defaults.color2);
         assert_eq!(
