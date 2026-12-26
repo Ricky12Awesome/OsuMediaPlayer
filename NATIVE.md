@@ -18,7 +18,7 @@ cargo build --locked --release
 
 Run `target/release/osu-media-player` for normal desktop use. Windows builds use the MSVC toolchain. macOS builds require Xcode command line tools. See the [runtime requirements](packaging/Runtime%20requirements.txt) for the libmpv installation on each platform. Copying original media to the clipboard on Linux requires `wl-copy` on Wayland or `xclip` on X11.
 
-With Node.js 22 or later, `npm run dev` runs the native debug build, `npm run build` produces the release binary and `npm run package` creates the platform installer in `release/`. Linux packaging uses appimagetool, Windows uses NSIS, and macOS uses codesign and hdiutil. The release workflow records the build dependencies and tool versions.
+With Node.js 22.18 or later, `npm run dev` runs the native debug build, `npm run build` produces the release binary and `npm run package` creates the platform installer in `release/`. Linux packaging uses appimagetool, Windows uses NSIS, and macOS uses codesign and hdiutil. The release workflow records the build dependencies and tool versions.
 
 ## Library and settings
 

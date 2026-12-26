@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import Realm from "realm";
-import { writeBenchmarkFixture } from "./benchmark-fixture";
+import { writeBenchmarkFixture } from "./benchmark-fixture.ts";
 
 const sizes = process.argv.slice(2).map(Number);
 if (!sizes.length) sizes.push(3000, 25000);

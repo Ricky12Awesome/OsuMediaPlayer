@@ -8,7 +8,7 @@ import {
   hashedFilePath,
   isAssetHash,
   resolveLazerInstallPath,
-} from "../scripts/lazer-path";
+} from "../scripts/lazer-path.ts";
 
 test("default lazer paths cover all supported platforms", () => {
   assert.equal(

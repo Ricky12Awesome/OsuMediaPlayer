@@ -5,8 +5,8 @@ import { readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import test, { after } from "node:test";
 import Realm from "realm";
-import { type BeatmapSet, Schema } from "../scripts/client-model";
-import { hashedFilePath } from "../scripts/lazer-path";
+import { type BeatmapSet, Schema } from "../scripts/client-model.ts";
+import { hashedFilePath } from "../scripts/lazer-path.ts";
 
 type Asset = { filename: string; hash: string };
 type FixtureSong = {

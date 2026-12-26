@@ -1,6 +1,6 @@
 import Realm from "realm";
 import { join } from "node:path";
-import { Schema } from "./client-model";
+import { Schema } from "./client-model.ts";
 
 export function writeBenchmarkFixture(
   directory: string,

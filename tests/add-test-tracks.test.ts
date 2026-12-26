@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import Realm from "realm";
-import { addTestTracks, parseArgs } from "../scripts/add-test-tracks";
-import { type BeatmapSet, Schema } from "../scripts/client-model";
-import { hashedFilePath } from "../scripts/lazer-path";
+import { addTestTracks, parseArgs } from "../scripts/add-test-tracks.ts";
+import { type BeatmapSet, Schema } from "../scripts/client-model.ts";
+import { hashedFilePath } from "../scripts/lazer-path.ts";
 
 after(() => Realm.shutdown());
 
