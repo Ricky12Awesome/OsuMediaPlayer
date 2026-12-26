@@ -66,6 +66,7 @@ fn difficulty_filters_share_one_beatmap() {
         "tag=mapper",
         "status=r played=yes",
         "status>=r,l",
+        r#"bpm>" ""#,
     ] {
         assert!(!Search::parse(input, now).matches(&song), "{input}");
     }

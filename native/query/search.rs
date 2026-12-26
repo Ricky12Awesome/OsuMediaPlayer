@@ -127,12 +127,9 @@ fn status(value: &str) -> Option<i64> {
 }
 
 fn number(value: &str) -> Option<f64> {
-    if value.is_empty() {
-        return None;
-    }
     let value = value.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
     let parsed = match value.as_bytes() {
-        [] => 0.0,
+        [] => return None,
         [b'0', prefix, rest @ ..] if matches!(prefix, b'x' | b'X' | b'o' | b'O' | b'b' | b'B') => {
             let radix = match prefix.to_ascii_lowercase() {
                 b'x' => 16,
