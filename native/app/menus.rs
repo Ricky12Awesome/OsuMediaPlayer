@@ -744,7 +744,7 @@ impl Music {
                 self.panel.picker.as_ref().map_or(0, |p| p.labels.len()) as f32 * ROW + 14.,
                 self.picker_menu(cx).flex_shrink_0(),
             ),
-            Popup::Color(index) => (272., 352., self.color_menu(index, cx)),
+            Popup::Color(index) => (272., 258., self.color_menu(index, cx)),
             Popup::Cache | Popup::Reset => (410., 0., self.modal(kind, cx)),
             Popup::Shortcuts => (470., 0., self.modal(kind, cx)),
         };
