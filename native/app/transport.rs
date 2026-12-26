@@ -26,15 +26,10 @@ impl Music {
         .aria_label(name)
         .tooltip(hint(name))
         .size(r(diameter))
-        .rounded_full()
-        .when(disabled, |d| d.opacity(0.35).cursor_default());
+        .rounded_full();
         animate(d, false, move |d, f| {
-            let hover = if disabled { 0. } else { f.hover };
-            let scale = if disabled {
-                1.
-            } else {
-                (1. + 0.05 * hover) * (1. - 0.04 * f.press)
-            };
+            let hover = f.hover;
+            let scale = (1. + 0.05 * hover) * (1. - 0.04 * f.press);
             d.child(
                 row()
                     .justify_center()
@@ -60,6 +55,7 @@ impl Music {
                     ),
             )
         })
+        .disabled(disabled)
     }
 
     fn playback_buttons(&self, cx: &Cx) -> Div {
@@ -80,10 +76,21 @@ impl Music {
             .flex_shrink_0()
             .justify_center()
             .child(
-                icon("shuffle", "Shuffle", 17., cx, |s, _, cx| {
-                    s.prefs.shuffle = !s.prefs.shuffle;
-                    s.changed(cx);
-                })
+                labelled_icon(
+                    "shuffle",
+                    "Shuffle",
+                    if p.shuffle {
+                        "Turn off shuffle"
+                    } else {
+                        "Turn on shuffle"
+                    },
+                    17.,
+                    cx,
+                    |s, _, cx| {
+                        s.prefs.shuffle = !s.prefs.shuffle;
+                        s.changed(cx);
+                    },
+                )
                 .w(r(n))
                 .h(r(if tiny { 24. } else { 27. }))
                 .map(|d| toggle_icon(d, p.shuffle, t)),
@@ -95,7 +102,7 @@ impl Music {
                 .w(r(n))
                 .h(r(if tiny { 24. } else { 27. }))
                 .text_color(rgb(0xcabbce))
-                .when(disabled, |s| s.opacity(0.35)),
+                .disabled(disabled),
             )
             .child(self.play_button(cx))
             .child(
@@ -105,15 +112,20 @@ impl Music {
                 .w(r(n))
                 .h(r(if tiny { 24. } else { 27. }))
                 .text_color(rgb(0xcabbce))
-                .when(disabled, |s| s.opacity(0.35)),
+                .disabled(disabled),
             )
             .child(
-                icon(
+                labelled_icon(
                     "repeat",
                     if p.repeat == "one" {
                         "Repeat1"
                     } else {
                         "Repeat"
+                    },
+                    match p.repeat.as_str() {
+                        "one" => "Repeat one",
+                        "all" => "Repeat all",
+                        _ => "Repeat off",
                     },
                     17.,
                     cx,
@@ -188,15 +200,21 @@ impl Music {
                 .h(r(if tiny { 24. } else { 31. })),
             )
             .child(
-                icon("settings", "Settings2", icon_size, cx, |s, _, cx| {
-                    s.prefs.settings_open = !s.prefs.settings_open;
-                    s.changed(cx);
-                })
-                .aria_label(if p.settings_open {
-                    "Hide settings"
-                } else {
-                    "Show settings"
-                })
+                labelled_icon(
+                    "settings",
+                    "Settings2",
+                    if p.settings_open {
+                        "Hide settings"
+                    } else {
+                        "Show settings"
+                    },
+                    icon_size,
+                    cx,
+                    |s, _, cx| {
+                        s.prefs.settings_open = !s.prefs.settings_open;
+                        s.changed(cx);
+                    },
+                )
                 .size(r(n))
                 .map(|d| toggle_icon(d, p.settings_open, t)),
             )
@@ -279,7 +297,7 @@ impl Music {
                     } else {
                         "Maximize2"
                     },
-                    icon_size,
+                    icon_size + 2.,
                     cx,
                     |_, w, _| w.toggle_fullscreen(),
                 )
@@ -461,10 +479,7 @@ impl Music {
                             .child(artist.to_owned()),
                     ),
             )
-            .when_some(self.current, |d, i| d.child(self.heart(i, true, cx)))
-            .when(self.current.is_none(), |s| {
-                s.child(div().text_color(rgb(0x52465d)).child(glyph("Heart", 17.)))
-            });
+            .child(self.heart(self.current, true, cx));
         let controls = self.playback_buttons(cx);
         let extras = self.extras(cx);
         let compact = self.width() <= 850.;

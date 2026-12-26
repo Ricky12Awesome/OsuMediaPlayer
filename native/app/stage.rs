@@ -407,7 +407,8 @@ impl Music {
                         .absolute()
                         .inset_0()
                         .size_full()
-                        .object_fit(ObjectFit::Fill),
+                        .object_fit(ObjectFit::Fill)
+                        .when(small, |d| d.rounded(r(14.))),
                 )
             })
             .on_mouse_down(
@@ -509,7 +510,13 @@ impl Music {
                 )
             })
             .when(p.dim > 0., |s| {
-                s.child(div().absolute().inset_0().bg(black().opacity(p.dim / 100.)))
+                s.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .when(small, |d| d.rounded(r(14.)))
+                        .bg(black().opacity(p.dim / 100.)),
+                )
             });
         if p.visualizer.enabled && self.playing {
             let preview = self.color_draft.as_ref().map(|draft| {

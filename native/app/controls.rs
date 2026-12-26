@@ -114,13 +114,10 @@ pub(super) fn icon(
     action: impl Fn(&mut Music, &mut Window, &mut Cx) + 'static,
 ) -> Control {
     let label = match name {
-        "Shuffle" => "Shuffle",
         "SkipBack" => "Previous song",
         "SkipForward" => "Next song",
-        "Repeat1" => "Repeat one",
         "ListMusic" => "Up next",
         "Keyboard" => "Keyboard shortcuts",
-        "Settings2" => "Settings",
         "PanelLeftOpen" | "PanelRightOpen" => "Show song list",
         "PanelLeftClose" | "PanelRightClose" => "Hide song list",
         "VolumeX" => "Unmute",
@@ -134,8 +131,19 @@ pub(super) fn icon(
         "ArrowUpWideNarrow" => "Sort descending",
         "X" => "Close",
         _ => name,
-    }
-    .to_owned();
+    };
+    labelled_icon(id, name, label, n, cx, action)
+}
+// The tooltip and the accessible name always say the same thing.
+pub(super) fn labelled_icon(
+    id: impl Into<ElementId>,
+    name: &str,
+    label: &str,
+    n: f32,
+    cx: &Cx,
+    action: impl Fn(&mut Music, &mut Window, &mut Cx) + 'static,
+) -> Control {
+    let label = label.to_owned();
     let path = SharedString::from(format!("{name}.svg"));
     let d = button(id, cx, action)
         .aria_label(label.clone())
@@ -154,6 +162,79 @@ pub(super) fn icon(
             })
     })
 }
+pub(super) fn spinner(name: &str, n: f32, color: Hsla) -> impl IntoElement {
+    svg()
+        .size(r(n))
+        .flex_shrink_0()
+        .path(format!("{name}.svg"))
+        .text_color(color)
+        .with_timed_transformation(TimedTransformation::rotation(
+            Duration::from_millis(1500),
+            Transformation::default(),
+        ))
+}
+
+// Buttons shared by settings, dialogs, popups and the song list. `action` is the
+// neutral form; `primary` and `danger` recolor it without changing its size.
+pub(super) fn action(
+    label: &'static str,
+    symbol: &str,
+    cx: &Cx,
+    f: impl Fn(&mut Music, &mut Window, &mut Cx) + 'static,
+) -> Control {
+    let d = button(label, cx, f)
+        .flex_1()
+        .min_w_0()
+        .gap(r(8.))
+        .px(r(5.))
+        .min_h(r(44.))
+        .text_color(rgb(0xc0a8cd))
+        .font_weight(FontWeight::EXTRA_BOLD)
+        .rounded(r(7.))
+        .border_1()
+        .border_color(rgba(0xffffff10))
+        .when(!symbol.is_empty(), |s| s.child(glyph(symbol, 15.)))
+        .child(label);
+    animate(d, false, |d, f| {
+        d.bg(white().opacity((7. + 6. * f.hover) / 255.))
+    })
+}
+pub(super) fn primary(d: Control, t: Theme) -> Control {
+    d.border_0()
+        .text_color(rgb(0x2c1424))
+        .colors(false, move |d, f| d.bg(mix(t.accent, t.bright, f.hover)))
+}
+pub(super) fn danger(d: Control) -> Control {
+    d.border_0()
+        .text_color(rgb(0xfff4f7))
+        .colors(false, |d, f| {
+            d.bg(mix(rgb(0xbd3f60).into(), rgb(0xd45172).into(), f.hover))
+        })
+}
+// Size an action to its label instead of filling the row.
+pub(super) fn inline(d: Control) -> Control {
+    d.flex_none().px(r(14.))
+}
+// Borderless text action with the same feedback as a popup option.
+pub(super) fn text_button(
+    label: &'static str,
+    t: Theme,
+    cx: &Cx,
+    f: impl Fn(&mut Music, &mut Window, &mut Cx) + 'static,
+) -> Control {
+    let d = button(label, cx, f)
+        .gap(r(5.))
+        .px(r(8.))
+        .py(r(3.))
+        .text_color(rgb(0xba9fc7))
+        .child(label);
+    animate(d, false, move |mut d, f| {
+        let base = d.text_style().color.unwrap_or(white());
+        d.text_color(mix(base, t.pale, f.hover))
+            .bg(t.accent.opacity((0.10 * f.hover).max(0.17 * f.press)))
+    })
+}
+
 pub(super) fn tab(
     label: &'static str,
     symbol: &str,
@@ -640,14 +721,30 @@ impl Render for Music {
             root = root.child(
                 row()
                     .absolute()
-                    .left(r(32.))
-                    .right(r(32.))
-                    .bottom(r(82.))
-                    .p(r(12.))
+                    .left(r(if small { 15. } else { 32. }))
+                    .right(r(if small { 15. } else { 32. }))
+                    .bottom(r(
+                        self.transport_height() * self.motion.transport.fraction + 10.
+                    ))
+                    .occlude()
+                    .gap(r(10.))
+                    .py(r(12.))
+                    .px(r(16.))
                     .rounded(r(8.))
+                    .border_1()
+                    .border_color(t.accent.opacity(0.32))
+                    .shadow_lg()
                     .bg(rgb(0x42283a))
-                    .child(div().flex_1().child(message.clone()))
-                    .child(icon("dismiss", "X", 16., cx, |s, _, _| s.error = None)),
+                    .text_color(rgb(0xf4c7dc))
+                    .child(div().flex_1().min_w_0().child(message.clone()))
+                    .child(labelled_icon(
+                        "dismiss",
+                        "X",
+                        "Dismiss",
+                        16.,
+                        cx,
+                        |s, _, _| s.error = None,
+                    )),
             );
         }
         if self.zoom_until.is_some() {

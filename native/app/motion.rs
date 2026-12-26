@@ -126,6 +126,7 @@ pub(super) struct Control {
     div: Stateful<Div>,
     selected: bool,
     highlighted: bool,
+    disabled: bool,
     paint: Box<dyn FnOnce(Stateful<Div>, Feedback) -> Stateful<Div>>,
 }
 
@@ -138,6 +139,7 @@ pub(super) fn animate(
         div,
         selected,
         highlighted: false,
+        disabled: false,
         paint: Box::new(paint),
     }
 }
@@ -145,6 +147,13 @@ pub(super) fn animate(
 impl Control {
     pub fn highlighted(mut self, highlighted: bool) -> Self {
         self.highlighted = highlighted;
+        self
+    }
+
+    // Dims the control and drops its pointer feedback. The action still has to
+    // check its own condition, since keyboard and accessibility input can reach it.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -182,11 +191,18 @@ impl RenderOnce for Control {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = Element::id(&self.div).expect("stateful control");
         let state = w.use_keyed_state(id, cx, |_, _| Interaction::default());
+        let enabled = !self.disabled;
         let feedback = state.update(cx, |s, cx| Feedback {
-            hover: s
-                .highlight
-                .value(f32::from(s.hover || self.highlighted), 150, ease, w, cx),
-            press: s.press.value(f32::from(s.pressed), 150, ease, w, cx),
+            hover: s.highlight.value(
+                f32::from(enabled && (s.hover || self.highlighted)),
+                150,
+                ease,
+                w,
+                cx,
+            ),
+            press: s
+                .press
+                .value(f32::from(enabled && s.pressed), 150, ease, w, cx),
             selected: s
                 .selection
                 .value(f32::from(self.selected), 150, ease, w, cx),
@@ -202,6 +218,9 @@ impl RenderOnce for Control {
             }
         };
         (self.paint)(self.div, feedback)
+            .when(self.disabled, |d| {
+                d.opacity(0.35).cursor_default().aria_disabled(true)
+            })
             .on_hover(move |over, _, cx| {
                 hover.update(cx, |s, cx| {
                     s.hover = *over;

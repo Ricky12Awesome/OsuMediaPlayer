@@ -1,5 +1,23 @@
 use super::*;
 
+// Loading, empty and error messages share one centered layout.
+fn list_state(symbol: impl IntoElement, title: &'static str) -> Div {
+    col()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap(r(8.))
+        .text_color(rgb(0x9987a7))
+        .text_center()
+        .child(symbol)
+        .child(
+            div()
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(0xeadfee))
+                .child(title),
+        )
+}
+
 const SEARCH_HINT: &str = "Search filters: artist, title, source, bpm, length, lastplayed, played, created, submitted, ranked, status, tag. Example: status=r,l length>=120";
 
 impl Music {
@@ -76,16 +94,23 @@ impl Music {
                 )
             })
     }
-    pub(super) fn heart(&self, index: usize, large: bool, cx: &Cx) -> Control {
+    pub(super) fn heart(&self, index: Option<usize>, large: bool, cx: &Cx) -> Control {
         let t = self.theme();
-        let active = self.prefs.favorites.contains(&self.songs[index].id);
+        let active = index
+            .and_then(|i| self.songs.get(i))
+            .is_some_and(|song| self.prefs.favorites.contains(&song.id));
         icon(
-            ("favorite", index),
+            ("favorite", index.unwrap_or(usize::MAX)),
             if active { "HeartFilled" } else { "Heart" },
             if large { 17. } else { 15. },
             cx,
-            move |s, _, cx| s.favorite(index, cx),
+            move |s, _, cx| {
+                if let Some(index) = index {
+                    s.favorite(index, cx)
+                }
+            },
         )
+        .disabled(index.is_none())
         .w(r(if large {
             if self.small() { 24. } else { 27. }
         } else if self.width() <= 400. {
@@ -206,7 +231,7 @@ impl Music {
                     .text_color(rgb(0x9a8aa7))
                     .child(duration(s.duration)),
             )
-            .child(self.heart(index, false, cx))
+            .child(self.heart(Some(index), false, cx))
             .map(|d| {
                 animate(d, selected, move |d, f| {
                     if current {
@@ -317,43 +342,28 @@ impl Music {
             format!("“{}”", q.search)
         };
         let body = if let Some(error) = &self.load_error {
-            col()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap(r(10.))
-                .text_color(rgb(0x9987a7))
-                .text_center()
-                .child(glyph("CircleAlert", 35.))
-                .child(
-                    div()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(0xeadfee))
-                        .child("Let’s find your music"),
-                )
+            list_state(glyph("CircleAlert", 30.), "Let’s find your music")
                 .child(error.clone())
                 .child(
-                    button("choose-osu", cx, |s, _, cx| s.choose_folder(cx))
-                        .p(r(12.))
-                        .gap(r(8.))
-                        .bg(t.accent)
-                        .text_color(rgb(0x2c1424))
-                        .child(glyph("FolderOpen", 16.))
-                        .child("Choose osu! folder"),
+                    inline(primary(
+                        action("Choose osu! folder", "FolderOpen", cx, |s, _, cx| {
+                            s.choose_folder(cx)
+                        }),
+                        t,
+                    ))
+                    .mt(r(8.)),
                 )
-                .child(button("retry", cx, |s, _, cx| s.reload(cx)).child("Try again"))
+                .child(text_button("Try again", t, cx, |s, _, cx| s.reload(cx)))
                 .into_any_element()
+        } else if self.order.is_empty() && self.loading {
+            list_state(
+                spinner("LoaderCircle", 30., rgb(0x9987a7).into()),
+                "Loading your music…",
+            )
+            .into_any_element()
         } else if self.order.is_empty() {
-            col()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap(r(8.))
-                .text_color(rgb(0x9987a7))
-                .when(!self.loading, |d| {
-                    d.child(div().font_weight(FontWeight::BOLD).child("No songs found"))
-                        .child("Try another search or filter.")
-                })
+            list_state(glyph("SearchX", 30.), "No songs found")
+                .child("Try another search or filter.")
                 .into_any_element()
         } else {
             div()
@@ -414,10 +424,14 @@ impl Music {
                     })
                     .when(!q.search.is_empty(), |d| {
                         d.child(
-                            icon("clear-search", "X", 15., cx, |s, w, cx| {
-                                s.search.update(cx, |input, cx| input.reset(w, cx))
-                            })
-                            .aria_label("Clear search")
+                            labelled_icon(
+                                "clear-search",
+                                "X",
+                                "Clear search",
+                                15.,
+                                cx,
+                                |s, w, cx| s.search.update(cx, |input, cx| input.reset(w, cx)),
+                            )
                             .size(r(19.)),
                         )
                     }),
@@ -430,16 +444,8 @@ impl Music {
                     .border_color(rgba(0xffffff0b))
                     .justify_center()
                     .when(self.loading, |d| {
-                        d.opacity(0.35).child(
-                            svg()
-                                .size(r(17.))
-                                .path("RefreshCw.svg")
-                                .text_color(rgb(0x9690a3))
-                                .with_timed_transformation(TimedTransformation::rotation(
-                                    Duration::from_millis(1500),
-                                    Transformation::default(),
-                                )),
-                        )
+                        d.opacity(0.35)
+                            .child(spinner("RefreshCw", 17., rgb(0x9690a3).into()))
                     })
                     .when(!self.loading, |d| {
                         d.child(
@@ -564,7 +570,7 @@ impl Music {
                         .text_color(rgb(0xe0a8c7))
                         .child(div().flex_1().truncate().child(active))
                         .child(
-                            button("clear-filters", cx, |s, w, cx| {
+                            text_button("Clear filters", t, cx, |s, w, cx| {
                                 s.search.update(cx, |i, cx| i.reset(w, cx));
                                 s.query = Query {
                                     tag_all: true,
@@ -572,10 +578,8 @@ impl Music {
                                 };
                                 s.requery(false, cx);
                             })
-                            .gap(r(5.))
-                            .p(r(3.))
+                            .px(r(3.))
                             .text_color(rgb(0xbd8da7))
-                            .child("Clear filters")
                             .child(glyph("X", 12.)),
                         ),
                 )

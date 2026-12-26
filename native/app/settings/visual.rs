@@ -3,7 +3,7 @@ use super::*;
 impl Music {
     pub(super) fn visual_settings(&self, cx: &Cx) -> Div {
         let v = &self.prefs.visualizer;
-        let mut panel = col().mt(r(12.)).gap(r(17.)).flex_shrink_0().child(
+        let mut panel = col().pt(r(12.)).gap(r(17.)).flex_shrink_0().child(
             col()
                 .child(label("AUDIO VISUALIZER", "AudioLines"))
                 .child(self.switch(
@@ -28,7 +28,6 @@ impl Music {
             ($name:literal,$unit:literal,$field:ident,$min:expr,$max:expr,$step:expr) => {
                 self.slider(
                     concat!($name, $unit),
-                    "",
                     v.$field as f32,
                     RangeControl {
                         min: $min,
@@ -63,9 +62,15 @@ impl Music {
                     .justify_start()
                     .gap(r(7.))
                     .h(r(24.))
-                    .text_color(rgb(0xc69fb9))
-                    .child(glyph(if expanded { "Minus" } else { "Plus" }, 16.))
-                    .child(label(name, "")),
+                    .map(|d| {
+                        let pale = self.theme().pale;
+                        animate(d, false, move |d, f| {
+                            let color = mix(rgb(0xc69fb9).into(), pale, f.hover);
+                            d.text_color(color)
+                                .child(glyph(if expanded { "Minus" } else { "Plus" }, 16.))
+                                .child(label(name, "").text_color(color))
+                        })
+                    }),
                 );
             if expanded {
                 group = match name {
@@ -156,10 +161,18 @@ impl Music {
                                 .children(v.frequency_ranges.iter().enumerate().map(
                                     |(index, range)| {
                                         col()
+                                            .id(("frequency-range", index))
+                                            .flex_shrink_0()
+                                            .mt(r(8.))
+                                            .p(r(8.))
+                                            .border_1()
+                                            .border_color(self.theme().border)
+                                            .rounded(r(7.))
                                             .child(
-                                                field(format!("Range {}", index + 1)).child(
-                                                    button(
-                                                        ("remove-band", index),
+                                                field(format!("Range {}", index + 1)).mt_0().child(
+                                                    inline(action(
+                                                        "Remove",
+                                                        "",
                                                         cx,
                                                         move |s, _, cx| {
                                                             let ranges = &mut s
@@ -171,13 +184,13 @@ impl Music {
                                                                 s.changed(cx);
                                                             }
                                                         },
-                                                    )
-                                                    .child("Remove"),
+                                                    ))
+                                                    .min_h(r(40.))
+                                                    .disabled(v.frequency_ranges.len() == 1),
                                                 ),
                                             )
                                             .child(self.slider(
                                                 "Lowest frequency",
-                                                " Hz",
                                                 range.min,
                                                 RangeControl {
                                                     min: 20.,
@@ -196,7 +209,6 @@ impl Music {
                                             ))
                                             .child(self.slider(
                                                 "Highest frequency",
-                                                " Hz",
                                                 range.max,
                                                 RangeControl {
                                                     min: range.min + 1.,
@@ -215,22 +227,25 @@ impl Music {
                                             ))
                                     },
                                 ))
-                                .child(action("Add frequency range", "Plus", cx, |s, _, cx| {
-                                    let ranges = &mut s.prefs.visualizer.frequency_ranges;
-                                    let min = ranges
-                                        .last()
-                                        .filter(|r| r.max < 22049.)
-                                        .map_or(20., |r| r.max + 1.);
-                                    ranges.push(visualizer::FrequencyRange {
-                                        min,
-                                        max: if min == 20. {
-                                            1000.
-                                        } else {
-                                            (min + 5000.).min(22050.)
-                                        },
-                                    });
-                                    s.changed(cx);
-                                }))
+                                .child(
+                                    action("Add frequency range", "Plus", cx, |s, _, cx| {
+                                        let ranges = &mut s.prefs.visualizer.frequency_ranges;
+                                        let min = ranges
+                                            .last()
+                                            .filter(|r| r.max < 22049.)
+                                            .map_or(20., |r| r.max + 1.);
+                                        ranges.push(visualizer::FrequencyRange {
+                                            min,
+                                            max: if min == 20. {
+                                                1000.
+                                            } else {
+                                                (min + 5000.).min(22050.)
+                                            },
+                                        });
+                                        s.changed(cx);
+                                    })
+                                    .mt(r(8.)),
+                                )
                         }),
                     "MOTION & EFFECTS" => group
                         .child(slider!("Boom / size pulse", " (%)", boom, 0., 100., 1.))
@@ -242,25 +257,22 @@ impl Music {
                         .when(v.color_mode == "custom", |d| {
                             d.children([&v.color1, &v.color2].into_iter().enumerate().map(
                                 |(i, color)| {
+                                    let popup = Popup::Color(i);
+                                    let color = u32::from_str_radix(&color[1..], 16);
                                     field(format!("Color {}", i + 1)).child(
-                                        self.popup_button(("color", i), Popup::Color(i), cx)
-                                            .gap(r(8.))
-                                            .h(r(40.))
-                                            .px(r(8.))
-                                            .border_1()
-                                            .border_color(self.theme().border)
-                                            .bg(self.theme().app)
-                                            .child(
-                                                div()
-                                                    .w(r(44.))
-                                                    .h(r(28.))
-                                                    .border_1()
-                                                    .border_color(rgba(0xffffff55))
-                                                    .rounded(r(4.))
-                                                    .bg(rgb(u32::from_str_radix(&color[1..], 16)
-                                                        .unwrap_or_default())),
-                                            )
-                                            .child(glyph("ChevronDown", 14.)),
+                                        // As wide as the number fields it lines up with.
+                                        self.popup_button(("color", i), popup, cx)
+                                            .w(r(82.))
+                                            .px(r(5.))
+                                            .justify_between()
+                                            .child(swatch(rgb(color.unwrap_or_default()).into()))
+                                            .map(|d| {
+                                                popup_trigger(
+                                                    d,
+                                                    self.popup == Some(popup),
+                                                    self.theme(),
+                                                )
+                                            }),
                                     )
                                 },
                             ))
@@ -344,11 +356,11 @@ impl Music {
         let t = self.theme();
         col()
             .p(r(8.))
-            .gap(r(6.))
+            .gap(r(12.))
             .child(
                 field(format!("Color {}", index + 1))
                     .mt_0()
-                    .child(div().w(r(42.)).h(r(26.)).rounded(r(5.)).bg(draft.color())),
+                    .child(swatch(draft.color())),
             )
             .children(
                 ["Hue", "Saturation", "Brightness"]
@@ -370,36 +382,39 @@ impl Music {
                         } else {
                             div().bg(gradient(90., black(), hsv_color([hsv[0], hsv[1], 1.])))
                         };
-                        col().child(key).child(
-                            row()
-                                .id(("color-slider", i))
-                                .role(Role::Slider)
-                                .aria_label(key)
-                                .aria_numeric_value(hsv[i] as f64)
-                                .aria_min_numeric_value(0.)
-                                .aria_max_numeric_value(1.)
-                                .relative()
-                                .h(r(24.))
-                                .cursor_pointer()
-                                .child(read_bounds(b.clone()))
-                                .child(strip.w_full().h(r(8.)).rounded_full().overflow_hidden())
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                                        w.focus(&s.focus, cx);
-                                        s.commit_edit(cx);
-                                        s.drag = Some(Drag::Color(b.get(), index, i));
-                                        s.pointer(e.position, cx);
-                                    }),
-                                )
-                                .map(|d| slider_thumb(d, t, hsv[i])),
-                        )
+                        col()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xd8c8df))
+                            .child(key)
+                            .child(
+                                row()
+                                    .id(("color-slider", i))
+                                    .role(Role::Slider)
+                                    .aria_label(key)
+                                    .aria_numeric_value(hsv[i] as f64)
+                                    .aria_min_numeric_value(0.)
+                                    .aria_max_numeric_value(1.)
+                                    .relative()
+                                    .h(r(24.))
+                                    .cursor_pointer()
+                                    .child(read_bounds(b.clone()))
+                                    .child(strip.w_full().h(r(8.)).rounded_full().overflow_hidden())
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                                            w.focus(&s.focus, cx);
+                                            s.commit_edit(cx);
+                                            s.drag = Some(Drag::Color(b.get(), index, i));
+                                            s.pointer(e.position, cx);
+                                        }),
+                                    )
+                                    .map(|d| slider_thumb(d, t, hsv[i])),
+                            )
                     }),
             )
-            .child(field("Hex color").child(self.editable(
+            .child(field("Hex color").mt_0().child(self.editable(
                 "edit-hex".into(),
                 draft.hex.clone(),
-                "",
                 Edit::Color(index),
                 cx,
             )))
@@ -415,6 +430,16 @@ impl Music {
                     ),
             )
     }
+}
+
+fn swatch(color: Hsla) -> Div {
+    div()
+        .w(r(44.))
+        .h(r(28.))
+        .border_1()
+        .border_color(rgba(0xffffff55))
+        .rounded(r(4.))
+        .bg(color)
 }
 
 pub(in crate::app) struct ColorDraft {

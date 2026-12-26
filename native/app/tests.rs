@@ -560,6 +560,33 @@ fn interact_with_player() -> anyhow::Result<()> {
     win.update(&mut cx, |s, _, _| {
         assert_eq!(s.prefs.visualizer.color2, "#000000")
     })?;
+    // Both settings tabs scroll far enough to show their last row.
+    for tab in [0, 1] {
+        win.update(&mut cx, |s, _, cx| {
+            s.prefs.settings_open = true;
+            s.settings_visualizer = tab == 1;
+            cx.notify();
+        })?;
+        draw(&mut cx, win);
+        draw(&mut cx, win);
+        win.update(&mut cx, |s, _, _| {
+            let scroll = &s.settings_scroll[tab];
+            let content = scroll.bounds_for_item(0).unwrap();
+            assert!(scroll.max_offset().y > px(0.));
+            assert!(content.bottom() - scroll.max_offset().y <= scroll.bounds().bottom());
+        })?;
+    }
+    // Queue rows span the popover, which keeps their remove buttons at its right edge.
+    win.update(&mut cx, |s, w, cx| {
+        s.prefs.settings_open = false;
+        s.queue.pending.extend([0, 1]);
+        s.show_popup(Popup::Queue, w, cx);
+    })?;
+    draw(&mut cx, win);
+    click(&mut cx, win, 1396., 746., Left);
+    win.update(&mut cx, |s, _, _| assert_eq!(s.queue.pending, [1]))?;
+    key(&mut cx, win, "escape");
+    win.update(&mut cx, |s, _, _| s.queue.pending.clear())?;
     key(&mut cx, win, "ctrl-f");
     draw(&mut cx, win);
     win.update(&mut cx, |s, w, cx| {
@@ -747,11 +774,15 @@ fn control_feedback_and_panel_motion() -> anyhow::Result<()> {
     // The thumb has a 12px colored center and a 2px border on each side.
     // Check both halves of the circle even when clicking beyond its center.
     for (x, center, bars) in [(14.5, 22, 8), (385., 378, 256)] {
+        // Using the slider ends an open edit instead of leaving a stale number behind.
+        click(&mut cx, win, 350., 364., MouseButton::Left);
+        win.update(&mut cx, |s, _, _| assert!(s.editing.is_some()))?;
         click(&mut cx, win, x, 401., MouseButton::Left);
         move_mouse(&mut cx, win, 800., 500.);
         advance(&mut cx, 200);
         win.update(&mut cx, |s, _, _| {
             assert_eq!(s.prefs.visualizer.bar_count, bars);
+            assert!(s.editing.is_none());
         })?;
         let shot = cx.capture_screenshot(win.into())?.into_bytes();
         for x in center - 4..=center + 4 {

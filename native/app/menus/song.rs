@@ -299,11 +299,11 @@ impl Music {
             sub = sub
                 .child(separator())
                 .child(text(
-                    "Online Id",
+                    "Online ID",
                     "Hash",
                     song.online_id.map(|id| id.to_string()),
                 ))
-                .child(text("MD5 Hash", "Hash", song.md5_hash.clone()));
+                .child(text("MD5 hash", "Hash", song.md5_hash.clone()));
         }
         sub
     }

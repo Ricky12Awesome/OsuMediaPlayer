@@ -367,14 +367,20 @@ impl Music {
                     .child(self.filter.clone())
                     .when(!self.filter_text.is_empty(), |d| {
                         d.child(
-                            icon("clear-facet", "X", 13., cx, |s, w, cx| {
-                                s.filter.update(cx, |i, cx| {
-                                    i.reset(w, cx);
-                                    i.focus(w, cx);
-                                })
-                            })
+                            labelled_icon(
+                                "clear-facet",
+                                "X",
+                                "Clear filter search",
+                                13.,
+                                cx,
+                                |s, w, cx| {
+                                    s.filter.update(cx, |i, cx| {
+                                        i.reset(w, cx);
+                                        i.focus(w, cx);
+                                    })
+                                },
+                            )
                             .text_color(rgb(0xb496bd))
-                            .aria_label("Clear filter search")
                             .w(r(18.))
                             .h(r(20.)),
                         )
@@ -531,9 +537,10 @@ impl Music {
                     .py(r(6.))
                     .child(div().font_weight(FontWeight::BOLD).child("Up next"))
                     .child(
-                        button("clear-queue", cx, |s, _, _| s.queue.pending.clear())
-                            .text_color(rgb(0xba9fc7))
-                            .child("Clear queue"),
+                        text_button("Clear queue", self.theme(), cx, |s, _, _| {
+                            s.queue.pending.clear()
+                        })
+                        .disabled(self.queue.pending.is_empty()),
                     ),
             )
             .when(self.queue.pending.is_empty(), |d| {
@@ -553,6 +560,7 @@ impl Music {
                             .map(|i| {
                                 let song = &s.songs[s.queue.pending[i]];
                                 row()
+                                    .w_full()
                                     .h(r(58.))
                                     .px(r(9.))
                                     .gap(r(8.))
@@ -574,9 +582,16 @@ impl Music {
                                                     .child(s.prefs.artist(song).to_string()),
                                             ),
                                     )
-                                    .child(icon(("remove", i), "X", 16., cx, move |s, _, _| {
-                                        s.queue.pending.remove(i);
-                                    }))
+                                    .child(labelled_icon(
+                                        ("remove", i),
+                                        "X",
+                                        "Remove from queue",
+                                        16.,
+                                        cx,
+                                        move |s, _, _| {
+                                            s.queue.pending.remove(i);
+                                        },
+                                    ))
                             })
                             .collect()
                     }),
@@ -589,7 +604,7 @@ impl Music {
         let shortcuts = kind == Popup::Shortcuts;
         let reset = kind == Popup::Reset;
         let title = if shortcuts {
-            "Keyboard Shortcuts"
+            "Keyboard shortcuts"
         } else if reset {
             "Reset settings to defaults?"
         } else {
@@ -686,23 +701,16 @@ impl Music {
                 row()
                     .justify_end()
                     .gap(r(8.))
-                    .child(
-                        button("cancel", cx, |s, _, _| s.popup = None)
-                            .py(r(10.))
-                            .px(r(14.))
-                            .border_1()
-                            .border_color(rgba(0xffffff10))
-                            .font_weight(FontWeight::EXTRA_BOLD)
-                            .text_color(rgb(0xc0a8cd))
-                            .child("Cancel")
-                            .map(|d| {
-                                animate(d, false, |d, f| {
-                                    d.bg(white().opacity((7. + 6. * f.hover) / 255.))
-                                })
-                            }),
-                    )
-                    .child(
-                        button("confirm", cx, move |s, w, cx| {
+                    .child(inline(action("Cancel", "", cx, |s, _, _| s.popup = None)))
+                    .child(inline(danger(action(
+                        if reset {
+                            "Reset settings"
+                        } else {
+                            "Delete cache"
+                        },
+                        symbol,
+                        cx,
+                        move |s, w, cx| {
                             s.popup = None;
                             if reset {
                                 let video_change = !s.prefs.videos;
@@ -729,24 +737,8 @@ impl Music {
                             } else {
                                 s.cache_bytes = 0;
                             }
-                        })
-                        .py(r(10.))
-                        .px(r(14.))
-                        .font_weight(FontWeight::EXTRA_BOLD)
-                        .text_color(rgb(0xfff4f7))
-                        .map(|d| {
-                            animate(d, false, |d, f| {
-                                d.bg(mix(rgb(0xbd3f60).into(), rgb(0xd45172).into(), f.hover))
-                            })
-                        })
-                        .gap(r(8.))
-                        .child(glyph(symbol, 15.))
-                        .child(if reset {
-                            "Reset settings"
-                        } else {
-                            "Delete cache"
-                        }),
-                    ),
+                        },
+                    )))),
             )
     }
     pub(super) fn overlay(&self, kind: Popup, _: &Window, cx: &Cx) -> Div {
@@ -812,7 +804,7 @@ impl Music {
                 settings::choices(key).len() as f32 * ROW + 14.,
                 self.picker_menu(key, selected, cx).flex_shrink_0(),
             ),
-            Popup::Color(index) => (272., 340., self.color_menu(index, cx)),
+            Popup::Color(index) => (272., 352., self.color_menu(index, cx)),
             Popup::Cache | Popup::Reset => (410., 0., self.modal(kind, cx)),
             Popup::Shortcuts => (470., 0., self.modal(kind, cx)),
         };
@@ -861,7 +853,7 @@ impl Music {
             .when(kind == Popup::Queue, |d| {
                 d.absolute()
                     .right(r(12.))
-                    .bottom(r(if self.width() <= 520. { 128. } else { 80. }))
+                    .bottom(r(self.transport_height() + 8.))
             });
         let panel = if kind == Popup::Shortcuts {
             panel

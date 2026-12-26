@@ -223,7 +223,10 @@ impl Music {
             TextInput::new("Search…", input_colors.clone(), cx)
                 .with_text_colors(rgb(0xe9ddec).into(), rgb(0x877291).into())
         });
-        let editor = cx.new(|cx| TextInput::new("", input_colors.clone(), cx));
+        let editor = cx.new(|cx| {
+            TextInput::new("", input_colors.clone(), cx)
+                .with_text_colors(rgb(0xeadff0).into(), rgb(0x877291).into())
+        });
         cx.on_blur(&editor.focus_handle(cx), window, |s, _, cx| {
             s.commit_edit(cx)
         })

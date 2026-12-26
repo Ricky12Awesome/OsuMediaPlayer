@@ -6,8 +6,8 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
-    fill, point, prelude::*, px, relative, rems, rgb, size,
+    ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    actions, div, fill, point, prelude::*, px, relative, rems, rgb, size,
 };
 
 use unicode_segmentation::*;
@@ -599,7 +599,12 @@ impl Element for TextElement {
         let mut bounds = bounds;
         let colors = input.colors.get();
         let caret_width = px(1.);
-        bounds.origin.x -= (cursor_pos - bounds.size.width + caret_width).max(px(0.));
+        let spare = bounds.size.width - line.width - caret_width;
+        if style.text_align == TextAlign::Right && spare > px(0.) {
+            bounds.origin.x += spare;
+        } else {
+            bounds.origin.x -= (cursor_pos - bounds.size.width + caret_width).max(px(0.));
+        }
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
@@ -661,7 +666,7 @@ impl Element for TextElement {
         line.paint(
             bounds.origin,
             window.line_height(),
-            gpui::TextAlign::Left,
+            TextAlign::Left,
             None,
             window,
             cx,
