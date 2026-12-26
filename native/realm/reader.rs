@@ -8,7 +8,7 @@ use bincode::Options as _;
 use serde::Deserialize;
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{CString, c_char, c_int, c_void},
     fs::File,
     io::{BufRead, BufReader, Read},
@@ -153,6 +153,7 @@ struct Reader<'a> {
     collection_names: Vec<String>,
     indices: HashMap<String, usize>,
     songs: Vec<Arc<Song>>,
+    guessed_videos: HashSet<usize>,
 }
 
 impl<'a> Reader<'a> {
@@ -166,6 +167,7 @@ impl<'a> Reader<'a> {
             collection_names: Vec::new(),
             indices: HashMap::new(),
             songs: Vec::new(),
+            guessed_videos: HashSet::new(),
         }
     }
 
@@ -209,9 +211,8 @@ impl<'a> Reader<'a> {
             if name.is_empty() {
                 continue;
             }
-            if self.collection_names.last().is_none_or(|n| n != name) {
-                self.collection_names.push(name.to_string());
-            }
+            // Names that differ only by case sort as equals, so a repeat may not be adjacent.
+            push_unique(&mut self.collection_names, name);
             for hash in collection.hashes.into_iter().filter(|h| !h.is_empty()) {
                 self.collections
                     .entry(hash.to_ascii_lowercase())
@@ -234,11 +235,12 @@ impl<'a> Reader<'a> {
         let background = set.asset(dir, map.background);
         let id = format!("{}-{}", set.online_id, audio.hash);
         let hashes = [map.md5, map.online_md5].map(str::to_ascii_lowercase);
-        let index = self.indices.entry(id.clone()).or_insert(self.songs.len());
-        if *index == self.songs.len() {
+        let index = *self.indices.entry(id.clone()).or_insert(self.songs.len());
+        let first = index == self.songs.len();
+        if first {
             let title_unicode = nonempty(map.title_unicode);
             let artist_unicode = nonempty(map.artist_unicode);
-            let mut song = Song {
+            let song = Song {
                 id,
                 title: nonempty(map.title)
                     .or_else(|| title_unicode.clone())
@@ -261,22 +263,31 @@ impl<'a> Reader<'a> {
                 }),
                 ..Song::default()
             };
-            if let Some(fallback) = set.fallback_video(dir) {
-                let event = media_path(self.root, &hash).and_then(|path| read_event(&path));
-                let referenced = event.as_ref().and_then(|(name, _)| set.asset(dir, name));
-                let video = referenced
-                    .filter(|asset| is_video(&asset.name))
-                    .unwrap_or(fallback);
-                song.video_hash = Some(video.hash.clone());
-                song.video_name.clone_from(&video.name);
-                if let (Some(_), Some((_, offset))) = (referenced, &event) {
-                    song.video_offset = *offset;
-                }
-            }
             self.songs.push(Arc::new(song));
         }
         // A published batch may still be visible while we group another difficulty.
-        let song = Arc::make_mut(&mut self.songs[*index]);
+        let song = Arc::make_mut(&mut self.songs[index]);
+        // Some difficulties do not name the set's video. Until one does, show the likeliest
+        // file, because only a difficulty that names it knows its offset.
+        if (first || self.guessed_videos.contains(&index))
+            && let Some(guess) = set.fallback_video(dir)
+        {
+            let named = media_path(self.root, &hash)
+                .and_then(|path| read_event(&path))
+                .and_then(|(name, offset)| Some((set.asset(dir, &name)?, offset)))
+                .filter(|(asset, _)| is_video(&asset.name));
+            if named.is_some() {
+                self.guessed_videos.remove(&index);
+            } else {
+                self.guessed_videos.insert(index);
+            }
+            if first || named.is_some() {
+                let (video, offset) = named.unwrap_or((guess, 0.0));
+                song.video_hash = Some(video.hash.clone());
+                song.video_name.clone_from(&video.name);
+                song.video_offset = offset;
+            }
+        }
         if song.background_hash.is_none()
             && let Some(asset) = background
         {
@@ -567,48 +578,102 @@ mod tests {
         assert!(valid_hash(&"aF".repeat(32)));
     }
 
+    fn feed(reader: &mut Reader<'_>, kind: c_int, record: &impl serde::Serialize) -> Result<()> {
+        reader.record(kind, &bincode::serialize(record)?)
+    }
+
+    fn asset(name: &str, hash: char) -> Asset {
+        Asset {
+            name: name.into(),
+            hash: hash.to_string().repeat(64),
+        }
+    }
+
     #[test]
     fn releases_assets_after_the_last_interleaved_difficulty() -> Result<()> {
         let cancel = AtomicBool::new(false);
         let mut reader = Reader::new(Path::new("."), &cancel, &|_, _| {});
+        let map = |set| Beatmap {
+            set,
+            audio: "audio.mp3",
+            ..Beatmap::default()
+        };
         for (key, remaining) in [(1, 2), (2, 1)] {
-            reader.record(
-                SET,
-                &bincode::serialize(&Set {
-                    key,
-                    online_id: key,
-                    remaining,
-                    files: vec![Asset {
-                        name: "Audio.mp3".into(),
-                        hash: "a".repeat(64),
-                    }],
-                    ..Set::default()
-                })?,
-            )?;
-            reader.record(
-                MAP,
-                &bincode::serialize(&Beatmap {
-                    set: key,
-                    audio: "audio.mp3",
-                    ..Beatmap::default()
-                })?,
-            )?;
+            let set = Set {
+                key,
+                online_id: key,
+                remaining,
+                files: vec![asset("Audio.mp3", 'a')],
+                ..Set::default()
+            };
+            feed(&mut reader, SET, &set)?;
+            feed(&mut reader, MAP, &map(key))?;
         }
         assert!(reader.sets.contains_key(&1));
         assert!(!reader.sets.contains_key(&2));
         let published = reader.songs.clone();
-        reader.record(
-            MAP,
-            &bincode::serialize(&Beatmap {
-                set: 1,
-                audio: "audio.mp3",
-                ..Beatmap::default()
-            })?,
-        )?;
+        feed(&mut reader, MAP, &map(1))?;
         assert!(reader.sets.is_empty());
         assert_eq!(reader.songs[0].difficulty_count, 2);
         assert_eq!(published[0].difficulty_count, 1);
         assert!(Arc::ptr_eq(&published[1], &reader.songs[1]));
+        // A damaged database can list more beatmaps than it counted for the set.
+        assert!(feed(&mut reader, MAP, &map(1)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_later_difficulty_supplies_the_video_offset() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let hashes = ['1', '2', '3'].map(|digit| digit.to_string().repeat(64));
+        for (hash, events) in
+            hashes
+                .iter()
+                .zip(["", "Video,-750,\"named.avi\"", "Video,9000,\"other.mp4\""])
+        {
+            let path = media_path(root.path(), hash).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(path, format!("[Events]\n{events}\n"))?;
+        }
+        let cancel = AtomicBool::new(false);
+        let mut reader = Reader::new(root.path(), &cancel, &|_, _| {});
+        let files = [("audio.mp3", 'a'), ("other.mp4", 'b'), ("named.avi", 'c')];
+        let set = Set {
+            remaining: 3,
+            files: files.map(|(name, hash)| asset(name, hash)).into(),
+            ..Set::default()
+        };
+        feed(&mut reader, SET, &set)?;
+        for (hash, expected) in hashes.iter().zip([
+            ("other.mp4", 0.0),
+            ("named.avi", -0.75),
+            ("named.avi", -0.75),
+        ]) {
+            let map = Beatmap {
+                hash,
+                audio: "audio.mp3",
+                ..Beatmap::default()
+            };
+            feed(&mut reader, MAP, &map)?;
+            let song = &reader.songs[0];
+            assert_eq!((song.video_name.as_str(), song.video_offset), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_collection_names_share_one_entry() -> Result<()> {
+        let cancel = AtomicBool::new(false);
+        let mut reader = Reader::new(Path::new("."), &cancel, &|_, _| {});
+        let collections = [("Favs", "A"), ("favs", "b"), (" Favs ", "a"), (" ", "a")]
+            .map(|(name, hash)| (name, vec![hash]))
+            .to_vec();
+        feed(&mut reader, COLLECTIONS, &collections)?;
+        assert_eq!(reader.collection_names, ["Favs", "favs"]);
+        assert_eq!(
+            reader.collections["a"],
+            [("Favs".into(), 0), ("Favs".into(), 2)]
+        );
         Ok(())
     }
 
