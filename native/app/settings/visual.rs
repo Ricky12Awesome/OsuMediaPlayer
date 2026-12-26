@@ -5,7 +5,7 @@ impl Music {
         let v = &self.prefs.visualizer;
         let mut panel = col().pt(r(12.)).gap(r(17.)).flex_shrink_0().child(
             col()
-                .child(label("AUDIO VISUALIZER", "AudioLines"))
+                .child(label("AUDIO VISUALIZER", "AudioLines", cx))
                 .child(self.switch(
                     "Enable visualizer",
                     v.enabled,
@@ -14,7 +14,7 @@ impl Music {
                 ))
                 .child(
                     div()
-                        .text_color(rgb(0x9a85a6))
+                        .text_color(theme(cx).dim)
                         .mt(r(5.))
                         .child(if v.enabled {
                             "Ready · GPUI"
@@ -23,7 +23,7 @@ impl Music {
                         }),
                 ),
         );
-        let line = v.style.contains("line");
+        let line = v.style.is_line();
         macro_rules! slider {
             ($name:literal,$unit:literal,$field:ident,$min:expr,$max:expr,$step:expr) => {
                 self.slider(
@@ -40,14 +40,8 @@ impl Music {
                 )
             };
         }
-        for name in [
-            "STYLE & GEOMETRY",
-            "AUDIO RESPONSE",
-            "MOTION & EFFECTS",
-            "COLOR & OPACITY",
-            "PERFORMANCE & ACCESSIBILITY",
-        ] {
-            let expanded = self.expanded.contains(name);
+        for name in ["Shape", "Audio", "Motion", "Color", "Performance"] {
+            let expanded = self.panel.expanded.contains(name);
             let mut group = col()
                 .flex_shrink_0()
                 .pt(r(14.))
@@ -55,30 +49,50 @@ impl Music {
                 .border_color(self.theme().border)
                 .child(
                     button(name, cx, move |s, _, _| {
-                        if !s.expanded.remove(name) {
-                            s.expanded.insert(name);
+                        if !s.panel.expanded.remove(name) {
+                            s.panel.expanded.insert(name);
                         }
                     })
                     .justify_start()
                     .gap(r(7.))
                     .h(r(24.))
                     .map(|d| {
-                        let pale = self.theme().pale;
+                        let t = theme(cx);
+                        let title = label(name, "", cx);
                         animate(d, false, move |d, f| {
-                            let color = mix(rgb(0xc69fb9).into(), pale, f.hover);
+                            let color = mix(t.dim, t.text, f.hover);
                             d.text_color(color)
                                 .child(glyph(if expanded { "Minus" } else { "Plus" }, 16.))
-                                .child(label(name, "").text_color(color))
+                                .child(title.text_color(color))
                         })
                     }),
                 );
             if expanded {
                 group = match name {
-                    "STYLE & GEOMETRY" => group
-                        .child(self.picker("Visualizer style", &v.style, cx))
+                    "Shape" => group
+                        .child(self.picker(
+                            "Visualizer style",
+                            visualizer::Style::ALL,
+                            v.style,
+                            |p, v| p.visualizer.style = v,
+                            cx,
+                        ))
                         .when(line, |d| {
-                            d.child(self.picker("Line placement", &v.line_position, cx))
-                                .child(slider!("Line padding", " (%)", line_padding, 0., 40., 1.))
+                            d.child(self.picker(
+                                "Line placement",
+                                visualizer::LinePosition::ALL,
+                                v.line_position,
+                                |p, v| p.visualizer.line_position = v,
+                                cx,
+                            ))
+                            .child(slider!(
+                                "Line padding",
+                                " (%)",
+                                line_padding,
+                                0.,
+                                40.,
+                                1.
+                            ))
                         })
                         .child(slider!("Bars / bumps", "", bar_count, 8., 256., 1.))
                         .child(slider!("Bar width", " (%)", bar_width, 10., 100., 1.))
@@ -143,8 +157,14 @@ impl Music {
                             |p, b| p.visualizer.reverse = b,
                             cx,
                         )),
-                    "AUDIO RESPONSE" => group
-                        .child(self.picker("Analysis mode", &v.mode, cx))
+                    "Audio" => group
+                        .child(self.picker(
+                            "Analysis mode",
+                            visualizer::Mode::ALL,
+                            v.mode,
+                            |p, v| p.visualizer.mode = v,
+                            cx,
+                        ))
                         .child(slider!(
                             "Response time",
                             " (ms)",
@@ -154,112 +174,123 @@ impl Music {
                             1.
                         ))
                         .child(slider!("Sensitivity", " (×)", sensitivity, 0.1, 15., 0.1))
-                        .child(self.picker("FFT size", &v.fft_size.to_string(), cx))
-                        .when(v.mode == "spectrum", |d| {
-                            d.child(self.picker("Frequency spacing", &v.frequency_scale, cx))
-                                .child(label("Frequency ranges (Hz)", "").mt(r(15.)))
-                                .children(v.frequency_ranges.iter().enumerate().map(
-                                    |(index, range)| {
-                                        col()
-                                            .id(("frequency-range", index))
-                                            .flex_shrink_0()
-                                            .mt(r(8.))
-                                            .p(r(8.))
-                                            .border_1()
-                                            .border_color(self.theme().border)
-                                            .rounded(r(7.))
-                                            .child(
-                                                field(format!("Range {}", index + 1)).mt_0().child(
-                                                    inline(action(
-                                                        "Remove",
-                                                        "",
-                                                        cx,
-                                                        move |s, _, cx| {
-                                                            let ranges = &mut s
-                                                                .prefs
-                                                                .visualizer
-                                                                .frequency_ranges;
-                                                            if ranges.len() > 1 {
-                                                                ranges.remove(index);
-                                                                s.changed(cx);
-                                                            }
-                                                        },
-                                                    ))
-                                                    .min_h(r(40.))
-                                                    .disabled(v.frequency_ranges.len() == 1),
-                                                ),
-                                            )
-                                            .child(self.slider(
-                                                "Lowest frequency",
-                                                range.min,
-                                                RangeControl {
-                                                    min: 20.,
-                                                    max: range.max - 1.,
-                                                    step: 1.,
-                                                    index,
-                                                    set: |p, i, v| {
-                                                        if let Some(range) =
-                                                            p.visualizer.frequency_ranges.get_mut(i)
-                                                        {
-                                                            range.min = v
-                                                        }
-                                                    },
+                        .child(self.picker(
+                            "FFT size",
+                            visualizer::FFT_SIZES,
+                            v.fft_size,
+                            |p, v| p.visualizer.fft_size = v,
+                            cx,
+                        ))
+                        .when(v.mode == visualizer::Mode::Spectrum, |d| {
+                            d.child(self.picker(
+                                "Frequency spacing",
+                                visualizer::FrequencyScale::ALL,
+                                v.frequency_scale,
+                                |p, v| p.visualizer.frequency_scale = v,
+                                cx,
+                            ))
+                            .child(label("Frequency ranges (Hz)", "", cx).mt(r(15.)))
+                            .children(v.frequency_ranges.iter().enumerate().map(
+                                |(index, range)| {
+                                    col()
+                                        .id(("frequency-range", index))
+                                        .flex_shrink_0()
+                                        .mt(r(8.))
+                                        .p(r(8.))
+                                        .border_1()
+                                        .border_color(self.theme().border)
+                                        .rounded(r(7.))
+                                        .child(
+                                            field(format!("Range {}", index + 1), cx).mt_0().child(
+                                                (action("Remove", "", cx, move |s, _, cx| {
+                                                    let ranges =
+                                                        &mut s.prefs.visualizer.frequency_ranges;
+                                                    if ranges.len() > 1 {
+                                                        ranges.remove(index);
+                                                        s.changed(cx);
+                                                    }
+                                                }))
+                                                .min_h(r(40.))
+                                                .disabled(v.frequency_ranges.len() == 1),
+                                            ),
+                                        )
+                                        .child(self.slider(
+                                            "Lowest frequency",
+                                            range.min,
+                                            RangeControl {
+                                                min: 20.,
+                                                max: range.max - 1.,
+                                                step: 1.,
+                                                index,
+                                                set: |p, i, v| {
+                                                    if let Some(range) =
+                                                        p.visualizer.frequency_ranges.get_mut(i)
+                                                    {
+                                                        range.min = v
+                                                    }
                                                 },
-                                                cx,
-                                            ))
-                                            .child(self.slider(
-                                                "Highest frequency",
-                                                range.max,
-                                                RangeControl {
-                                                    min: range.min + 1.,
-                                                    max: 22050.,
-                                                    step: 1.,
-                                                    index,
-                                                    set: |p, i, v| {
-                                                        if let Some(range) =
-                                                            p.visualizer.frequency_ranges.get_mut(i)
-                                                        {
-                                                            range.max = v
-                                                        }
-                                                    },
-                                                },
-                                                cx,
-                                            ))
-                                    },
-                                ))
-                                .child(
-                                    action("Add frequency range", "Plus", cx, |s, _, cx| {
-                                        let ranges = &mut s.prefs.visualizer.frequency_ranges;
-                                        let min = ranges
-                                            .last()
-                                            .filter(|r| r.max < 22049.)
-                                            .map_or(20., |r| r.max + 1.);
-                                        ranges.push(visualizer::FrequencyRange {
-                                            min,
-                                            max: if min == 20. {
-                                                1000.
-                                            } else {
-                                                (min + 5000.).min(22050.)
                                             },
-                                        });
-                                        s.changed(cx);
-                                    })
-                                    .mt(r(8.)),
-                                )
+                                            cx,
+                                        ))
+                                        .child(self.slider(
+                                            "Highest frequency",
+                                            range.max,
+                                            RangeControl {
+                                                min: range.min + 1.,
+                                                max: 22050.,
+                                                step: 1.,
+                                                index,
+                                                set: |p, i, v| {
+                                                    if let Some(range) =
+                                                        p.visualizer.frequency_ranges.get_mut(i)
+                                                    {
+                                                        range.max = v
+                                                    }
+                                                },
+                                            },
+                                            cx,
+                                        ))
+                                },
+                            ))
+                            .child(
+                                action("Add frequency range", "Plus", cx, |s, _, cx| {
+                                    let ranges = &mut s.prefs.visualizer.frequency_ranges;
+                                    let min = ranges
+                                        .last()
+                                        .filter(|r| r.max < 22049.)
+                                        .map_or(20., |r| r.max + 1.);
+                                    ranges.push(visualizer::FrequencyRange {
+                                        min,
+                                        max: if min == 20. {
+                                            1000.
+                                        } else {
+                                            (min + 5000.).min(22050.)
+                                        },
+                                    });
+                                    s.changed(cx);
+                                })
+                                .mt(r(8.)),
+                            )
                         }),
-                    "MOTION & EFFECTS" => group
+                    "Motion" => group
                         .child(slider!("Boom / size pulse", " (%)", boom, 0., 100., 1.))
                         .child(slider!("Bass impact", " (%)", bass_impact, 0., 100., 1.))
                         .child(slider!("Beat highlight", " (%)", beat_impact, 0., 100., 1.))
                         .child(slider!("Glow", " (%)", glow, 0., 100., 1.)),
-                    "COLOR & OPACITY" => group
-                        .child(self.picker("Visualizer colors", &v.color_mode, cx))
-                        .when(v.color_mode == "custom", |d| {
+                    "Color" => group
+                        .child(self.picker(
+                            "Visualizer colors",
+                            visualizer::ColorMode::ALL,
+                            v.color_mode,
+                            |p, v| p.visualizer.color_mode = v,
+                            cx,
+                        ))
+                        .when(v.color_mode == visualizer::ColorMode::Custom, |d| {
                             d.children([&v.color1, &v.color2].into_iter().enumerate().map(
                                 |(i, color)| {
                                     let popup = Popup::Color(i);
                                     let color = u32::from_str_radix(&color[1..], 16);
-                                    field(format!("Color {}", i + 1)).child(
+                                    field(format!("Color {}", i + 1), cx).child(
                                         // As wide as the number fields it lines up with.
                                         self.popup_button(("color", i), popup, cx)
                                             .w(r(82.))
@@ -279,8 +310,20 @@ impl Music {
                         })
                         .child(slider!("Opacity", " (%)", opacity, 0., 100., 1.)),
                     _ => group
-                        .child(self.picker("Frame rate", &v.max_fps.to_string(), cx))
-                        .child(self.picker("Render resolution", &v.resolution.to_string(), cx))
+                        .child(self.picker(
+                            "Frame rate",
+                            visualizer::FRAME_RATES,
+                            v.max_fps,
+                            |p, v| p.visualizer.max_fps = v,
+                            cx,
+                        ))
+                        .child(self.picker(
+                            "Render resolution",
+                            visualizer::RESOLUTIONS,
+                            v.resolution,
+                            |p, v| p.visualizer.resolution = v,
+                            cx,
+                        ))
                         .child(self.switch(
                             "Respect reduced motion",
                             v.respect_reduced_motion,
@@ -306,13 +349,13 @@ impl Music {
             ))
             .child(
                 col()
-                    .child(label("IMPORT & EXPORT", ""))
+                    .child(label("IMPORT & EXPORT", "", cx))
                     .child(self.transfer(true, cx)),
             )
     }
     pub(in crate::app) fn start_color(&mut self, index: usize) {
         let v = &self.prefs.visualizer;
-        self.color_draft = Some(ColorDraft::new(
+        self.panel.color = Some(ColorDraft::new(
             index,
             if index == 0 { &v.color1 } else { &v.color2 },
         ));
@@ -321,18 +364,18 @@ impl Music {
         if apply {
             self.commit_edit(cx);
         }
-        if let Some(draft) = self.color_draft.take()
+        if let Some(draft) = self.panel.color.take()
             && apply
         {
             draft.apply(&mut self.prefs.visualizer);
             self.changed(cx);
         }
         self.popup = None;
-        self.editing = None;
+        self.panel.editing = None;
         cx.notify();
     }
     pub(in crate::app) fn adjust_color(&mut self, index: usize, channel: usize, f: f32) {
-        let Some(draft) = self.color_draft.as_mut().filter(|v| v.index == index) else {
+        let Some(draft) = self.panel.color.as_mut().filter(|v| v.index == index) else {
             return;
         };
         draft.hsv[channel] = if channel == 0 {
@@ -349,7 +392,7 @@ impl Music {
         );
     }
     pub(in crate::app) fn color_menu(&self, index: usize, cx: &Cx) -> Div {
-        let Some(draft) = self.color_draft.as_ref() else {
+        let Some(draft) = self.panel.color.as_ref() else {
             return col();
         };
         let hsv = draft.hsv;
@@ -358,7 +401,7 @@ impl Music {
             .p(r(8.))
             .gap(r(12.))
             .child(
-                field(format!("Color {}", index + 1))
+                field(format!("Color {}", index + 1), cx)
                     .mt_0()
                     .child(swatch(draft.color())),
             )
@@ -367,7 +410,6 @@ impl Music {
                     .into_iter()
                     .enumerate()
                     .map(|(i, key)| {
-                        let b = Rc::new(Cell::default());
                         let hue = hsla(hsv[0], 1., 0.5, 1.);
                         let strip = if i == 0 {
                             row().children((0..6).map(|j| {
@@ -384,35 +426,19 @@ impl Music {
                         };
                         col()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xd8c8df))
+                            .text_color(t.text)
                             .child(key)
                             .child(
-                                row()
-                                    .id(("color-slider", i))
-                                    .role(Role::Slider)
-                                    .aria_label(key)
-                                    .aria_numeric_value(hsv[i] as f64)
-                                    .aria_min_numeric_value(0.)
-                                    .aria_max_numeric_value(1.)
-                                    .relative()
-                                    .h(r(24.))
-                                    .cursor_pointer()
-                                    .child(read_bounds(b.clone()))
-                                    .child(strip.w_full().h(r(8.)).rounded_full().overflow_hidden())
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                                            w.focus(&s.focus, cx);
-                                            s.commit_edit(cx);
-                                            s.drag = Some(Drag::Color(b.get(), index, i));
-                                            s.pointer(e.position, cx);
-                                        }),
-                                    )
-                                    .map(|d| slider_thumb(d, t, hsv[i])),
+                                slider(("color-slider", i), key, hsv[i], strip, cx, move |b| {
+                                    Drag::Color(b, index, i)
+                                })
+                                .aria_numeric_value(hsv[i] as f64)
+                                .aria_min_numeric_value(0.)
+                                .aria_max_numeric_value(1.),
                             )
                     }),
             )
-            .child(field("Hex color").mt_0().child(self.editable(
+            .child(field("Hex color", cx).mt_0().child(self.editable(
                 "edit-hex".into(),
                 draft.hex.clone(),
                 Edit::Color(index),
@@ -426,7 +452,7 @@ impl Music {
                     }))
                     .child(
                         action("Apply", "", cx, |s, _, cx| s.finish_color(true, cx))
-                            .map(|d| primary(d, t)),
+                            .map(|d| primary(d, cx)),
                     ),
             )
     }

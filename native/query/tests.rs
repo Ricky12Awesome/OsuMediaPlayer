@@ -1,5 +1,8 @@
 use super::{Query, collection_facets, query, search::Search, sort_key, tag_facets};
-use crate::model::{BeatmapSearchData, RealmOrder, Song};
+use crate::{
+    model::{BeatmapSearchData, RealmOrder, Song},
+    prefs::Sort,
+};
 use chrono::{DateTime, Utc};
 
 #[test]
@@ -168,11 +171,11 @@ fn filters_sorts_and_facets_use_the_stored_values() {
         song("c", "Alpha", 3, &["common"], "List 10"),
     ];
     let mut options = Query {
-        sort: "dateAdded".into(),
+        sort: Sort::DateAdded,
         ..Query::default()
     };
     assert_eq!(query(&songs, &options), [1, 0, 2]);
-    options.sort = "duration".into();
+    options.sort = Sort::Duration;
     assert_eq!(query(&songs, &options), [1, 0, 2]);
     options.descending = true;
     assert_eq!(query(&songs, &options), [2, 0, 1]);
@@ -202,11 +205,11 @@ fn title_and_collection_sorts_follow_realm() {
         ..Song::default()
     });
     let mut options = Query {
-        sort: "title".into(),
+        sort: Sort::Title,
         ..Query::default()
     };
     assert_eq!(query(&songs, &options), [0, 1, 2]);
-    options.sort = "collection".into();
+    options.sort = Sort::Collection;
     assert_eq!(query(&songs, &options), [2, 0, 1]);
     options.descending = true;
     assert_eq!(query(&songs, &options), [1, 0, 2]);

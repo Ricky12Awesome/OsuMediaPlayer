@@ -11,13 +11,14 @@ const MAIN_HEIGHT: f32 = 14. + 3. * ROW + SEPARATOR;
 const SUB_WIDTH: f32 = 225.;
 const SEPARATOR: f32 = 11.;
 
-fn separator() -> Div {
+fn separator(cx: &Cx) -> Div {
+    let t = theme(cx);
     div()
         .flex_shrink_0()
         .my(r(5.))
         .mx(r(4.))
         .h(r(1.))
-        .bg(rgba(0xffffff0d))
+        .bg(t.border)
 }
 
 // The parent always stays at the pointer. Flyouts overlap its border by one
@@ -91,9 +92,9 @@ fn item(
         let hot = if enabled { f.hover } else { 0. };
         let parent = matches!(label, "Copy" | "Open");
         let text = if enabled {
-            mix(rgb(0xba9fc7).into(), theme.pale, hot)
+            mix(theme.dim, theme.pale, hot)
         } else {
-            rgb(0x806e8d).into()
+            theme.faint
         };
         d.text_color(text)
             .when(enabled, |d| {
@@ -103,7 +104,7 @@ fn item(
                 row()
                     .w(r(16.))
                     .flex_shrink_0()
-                    .text_color(mix(rgb(0xa68bb2).into(), theme.accent, hot))
+                    .text_color(mix(theme.dim, theme.accent, hot))
                     .child(glyph(
                         icon,
                         if parent || label == "Add to queue" {
@@ -117,7 +118,7 @@ fn item(
             .when(parent, |d| {
                 d.child(
                     row()
-                        .text_color(rgb(0x9f82ac))
+                        .text_color(theme.faint)
                         .child(glyph("ChevronRight", 14.)),
                 )
             })
@@ -160,7 +161,7 @@ impl Music {
                     }
                 })),
             )
-            .child(separator());
+            .child(separator(cx));
         for (label, icon, submenu) in [
             ("Copy", "Copy", Submenu::Copy),
             ("Open", "ExternalLink", Submenu::Open),
@@ -222,7 +223,7 @@ impl Music {
                 .child(text("Title Unicode", "Text", song.title_unicode.clone()))
                 .child(text("Artist", "Text", Some(song.artist.clone())))
                 .child(text("Artist Unicode", "Text", song.artist_unicode.clone()))
-                .child(separator());
+                .child(separator(cx));
         } else {
             let id = song.online_id;
             sub = sub.child(item(
@@ -297,7 +298,7 @@ impl Music {
         }
         if copy {
             sub = sub
-                .child(separator())
+                .child(separator(cx))
                 .child(text(
                     "Online ID",
                     "Hash",

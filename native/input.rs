@@ -1,13 +1,14 @@
 // Adapted from Zed Industries' GPUI examples/input.rs (Apache-2.0).
 // See assets/GPUI-LICENSE. Single-line, horizontally scrolling search fields.
-use std::{cell::Cell, ops::Range, rc::Rc};
+use crate::artwork::Theme;
+use std::ops::Range;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    actions, div, fill, point, prelude::*, px, relative, rems, rgb, size,
+    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
+    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
+    fill, point, prelude::*, px, relative, size,
 };
 
 use unicode_segmentation::*;
@@ -33,16 +34,7 @@ actions!(
 #[cfg(target_os = "macos")]
 actions!(text_input, [ShowCharacterPalette]);
 
-#[derive(Clone, Copy, Default)]
-pub struct InputColors {
-    pub caret: Hsla,
-    pub selection: Hsla,
-}
-
 pub struct TextInput {
-    colors: Rc<Cell<InputColors>>,
-    text_color: Hsla,
-    placeholder_color: Hsla,
     focus_handle: FocusHandle,
     pub content: SharedString,
     pub placeholder: SharedString,
@@ -55,15 +47,8 @@ pub struct TextInput {
 }
 
 impl TextInput {
-    pub fn new(
-        placeholder: &'static str,
-        colors: Rc<Cell<InputColors>>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
         Self {
-            colors,
-            text_color: rgb(0xf2ebf7).into(),
-            placeholder_color: rgb(0x84798f).into(),
             focus_handle: cx.focus_handle(),
             content: "".into(),
             placeholder: placeholder.into(),
@@ -74,12 +59,6 @@ impl TextInput {
             last_bounds: None,
             is_selecting: false,
         }
-    }
-
-    pub fn with_text_colors(mut self, text: Hsla, placeholder: Hsla) -> Self {
-        self.text_color = text;
-        self.placeholder_color = placeholder;
-        self
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -498,6 +477,10 @@ impl EntityInputHandler for TextInput {
     }
 }
 
+fn theme(cx: &App) -> Theme {
+    cx.try_global().copied().unwrap_or_default()
+}
+
 struct TextElement {
     input: Entity<TextInput>,
 }
@@ -548,9 +531,10 @@ impl Element for TextElement {
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let style = window.text_style();
+        let theme = theme(cx);
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), input.placeholder_color)
+            (input.placeholder.clone(), theme.faint)
         } else {
             (content, style.color)
         };
@@ -597,7 +581,6 @@ impl Element for TextElement {
 
         let cursor_pos = line.x_for_index(cursor);
         let mut bounds = bounds;
-        let colors = input.colors.get();
         let caret_width = px(1.);
         let spare = bounds.size.width - line.width - caret_width;
         if style.text_align == TextAlign::Right && spare > px(0.) {
@@ -613,7 +596,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(caret_width, bounds.size.height),
                     ),
-                    colors.caret,
+                    theme.accent,
                 )),
             )
         } else {
@@ -629,7 +612,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    colors.selection,
+                    theme.accent.opacity(0.4),
                 )),
                 None,
             )
@@ -719,8 +702,7 @@ impl Render for TextInput {
             .flex_1()
             .min_w_0()
             .overflow_hidden()
-            .line_height(rems(1.5))
-            .text_color(self.text_color)
+            .text_color(theme(cx).text)
             .child(TextElement { input: cx.entity() })
     }
 }

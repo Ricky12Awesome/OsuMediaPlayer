@@ -1,4 +1,5 @@
-use crate::player::{Player, Snapshot, VideoView};
+pub(crate) use crate::player::VideoView;
+use crate::player::{Player, Snapshot};
 use gpui::RenderImage;
 use std::{
     path::PathBuf,
@@ -7,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub enum Command {
+pub(crate) enum Command {
     Load {
         generation: u64,
         audio: PathBuf,
@@ -24,15 +25,7 @@ pub enum Command {
     Stop,
     Seek(f64),
     Volume(f64),
-    View {
-        width: u32,
-        height: u32,
-        cover: bool,
-        blur: f32,
-        style: String,
-        direction: String,
-        fft_size: usize,
-    },
+    View(View),
 }
 
 pub struct Update {
@@ -44,10 +37,12 @@ pub struct Update {
     pub waveform: Vec<f32>,
 }
 
-#[derive(Default, PartialEq)]
-struct View {
-    video: Arc<VideoView>,
-    fft_size: usize,
+/// What the window currently shows, so the worker prepares nothing else.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct View {
+    pub video: VideoView,
+    /// Zero while the visualizer is off.
+    pub fft_size: usize,
 }
 
 #[derive(Default)]
@@ -67,7 +62,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn send(&self, command: Command) {
+    pub(crate) fn send(&self, command: Command) {
         let mut pending = self.pending.lock().unwrap();
         match command {
             Command::Load { .. } | Command::Stop => {
@@ -91,27 +86,7 @@ impl Engine {
             Command::Seek(seconds) if seconds.is_finite() => pending.seek = Some(seconds),
             Command::Volume(volume) if volume.is_finite() => pending.volume = Some(volume),
             Command::Seek(_) | Command::Volume(_) => return,
-            Command::View {
-                width,
-                height,
-                cover,
-                blur,
-                style,
-                direction,
-                fft_size,
-            } => {
-                pending.view = Some(View {
-                    video: Arc::new(VideoView {
-                        width,
-                        height,
-                        cover,
-                        blur: if blur.is_finite() { blur } else { 0.0 },
-                        style,
-                        direction,
-                    }),
-                    fft_size,
-                });
-            }
+            Command::View(view) => pending.view = Some(view),
         }
         drop(pending);
         if let Some(worker) = &self.worker {
@@ -253,7 +228,7 @@ fn run(
                         player.set_video(path.as_deref(), offset);
                     }
                     state = player.tick();
-                    let rendered = player.video_frame(&view.video);
+                    let rendered = player.video_frame(view.video);
                     visible =
                         view.video.width != 0 && view.video.height != 0 && player.video_visible();
                     if !visible {
@@ -411,15 +386,10 @@ mod tests {
         assert!(paused.state.paused);
         assert!(!paused.visible);
         assert!(paused.spectrum.is_empty());
-        engine.send(Command::View {
-            width: 0,
-            height: 0,
-            cover: false,
-            blur: 0.0,
-            style: String::new(),
-            direction: String::new(),
+        engine.send(Command::View(View {
             fft_size: 2048,
-        });
+            ..View::default()
+        }));
         engine.send(Command::Pause(false));
         let playing = wait(&|update| !update.spectrum.is_empty());
         assert!(playing.state.position > 0.0);

@@ -1,4 +1,7 @@
-use crate::model::{BeatmapSearchData, Song};
+use crate::{
+    model::{BeatmapSearchData, Song},
+    prefs::Sort,
+};
 use std::{
     borrow::{Borrow, Cow},
     cmp::Reverse,
@@ -14,7 +17,7 @@ pub struct Query {
     pub collection: String,
     pub tags: Vec<String>,
     pub tag_all: bool,
-    pub sort: String,
+    pub sort: Sort,
     pub descending: bool,
     pub favorites: Option<HashSet<String>>,
 }
@@ -100,7 +103,7 @@ pub fn query(songs: &[impl Borrow<Song>], options: &Query) -> Vec<usize> {
     let mut order: Vec<_> = (0..songs.len())
         .filter(|&index| matches(songs[index].borrow()))
         .collect();
-    sort(songs, &mut order, &options.sort);
+    sort(songs, &mut order, options.sort);
     if options.descending {
         order.reverse();
     }
@@ -140,20 +143,22 @@ fn filter(options: &Query) -> impl Fn(&Song) -> bool {
 
 // Songs arrive in Realm's title order and the matches are still in it, so sorting by title
 // has nothing to do, and every sort here is stable to fall back on it.
-fn sort(songs: &[impl Borrow<Song>], order: &mut [usize], sort: &str) {
+fn sort(songs: &[impl Borrow<Song>], order: &mut [usize], sort: Sort) {
     match sort {
-        "artist" => sort_by(songs, order, |song| sort_key(&song.artist)),
-        "tags" => sort_by(songs, order, |song| sort_key(&song.realm_order.tags)),
-        "added" => sort_by(songs, order, |song| song.realm_order.added),
-        "dateAdded" => sort_by(songs, order, |song| song.date_added_at),
-        "dateSubmitted" => sort_by(songs, order, |song| song.date_submitted_at),
-        "dateRanked" => sort_by(songs, order, |song| song.date_ranked_at),
-        "lastPlayed" => sort_by(songs, order, |song| song.last_played_at),
-        "stars" => sort_by(songs, order, |song| rank(song.realm_order.stars)),
-        "duration" => sort_by(songs, order, |song| lowest(song, |map| map.duration)),
-        "bpm" => sort_by(songs, order, |song| lowest(song, |map| map.bpm)),
-        "collection" => order.sort_by_key(|&index| songs[index].borrow().realm_order.collection),
-        _ => {}
+        Sort::Artist => sort_by(songs, order, |song| sort_key(&song.artist)),
+        Sort::Tags => sort_by(songs, order, |song| sort_key(&song.realm_order.tags)),
+        Sort::Added => sort_by(songs, order, |song| song.realm_order.added),
+        Sort::DateAdded => sort_by(songs, order, |song| song.date_added_at),
+        Sort::DateSubmitted => sort_by(songs, order, |song| song.date_submitted_at),
+        Sort::DateRanked => sort_by(songs, order, |song| song.date_ranked_at),
+        Sort::LastPlayed => sort_by(songs, order, |song| song.last_played_at),
+        Sort::Stars => sort_by(songs, order, |song| rank(song.realm_order.stars)),
+        Sort::Duration => sort_by(songs, order, |song| lowest(song, |map| map.duration)),
+        Sort::Bpm => sort_by(songs, order, |song| lowest(song, |map| map.bpm)),
+        Sort::Collection => {
+            order.sort_by_key(|&index| songs[index].borrow().realm_order.collection)
+        }
+        Sort::Title => {}
     }
 }
 
