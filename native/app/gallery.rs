@@ -83,6 +83,10 @@ fn apply(cx: &mut HeadlessAppContext, win: Win, token: &str) {
                             cx.notify();
                         });
                     }
+                    "find" => s.facets.input.update(cx, |input, cx| {
+                        input.content = value.to_owned().into();
+                        cx.notify();
+                    }),
                     "tag" => {
                         s.query.tags = value.split(',').map(str::to_owned).collect();
                         s.requery(false, cx);

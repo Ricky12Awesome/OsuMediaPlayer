@@ -374,6 +374,132 @@ fn long_tag_lists_page_and_follow_the_window() {
 
 #[test]
 #[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn menus_and_dialogs_stay_inside_every_window() {
+    let mut p = Player::open(390., 844.);
+    p.update(|s, _, _| {
+        s.tags = (0..500)
+            .map(|i| (format!("tag {i} ").repeat(9), i))
+            .collect();
+        s.queue.pending = (0..40).map(|i| i % 4).collect();
+    });
+    for (width, height, zoom) in [
+        (360., 580., 1.),
+        (390., 844., 1.),
+        (390., 844., 1.5),
+        (900., 700., 1.),
+        (1440., 920., 1.),
+        (1440., 920., 2.),
+    ] {
+        p.resize(width, height);
+        p.update(|s, _, _| s.zoom = zoom);
+        p.draw();
+        let check = |id: &'static str| {
+            let b = placed(id);
+            assert!(
+                b.left() >= px(11.)
+                    && b.top() >= px(11.)
+                    && b.right() <= px(width - 11.)
+                    && b.bottom() <= px(height - 11.),
+                "{id} leaves a {width}x{height} window at {zoom}: {b:?}"
+            );
+        };
+        for id in ["tags", "collection", "sort", "queue"] {
+            p.press(id);
+            p.draw();
+            check("popup");
+            // Pressing beside the menu closes it, without pressing what is there.
+            click(&mut p.cx, p.win, point(px(3.), px(3.)), MouseButton::Left);
+            assert!(p.read(|s| s.popup.is_none()), "{id}");
+        }
+        for popup in [Popup::Shortcuts, Popup::Reset, Popup::Cache] {
+            p.update(|s, w, cx| s.show_popup(popup, w, cx));
+            p.draw();
+            check("popup");
+            p.key("escape");
+            assert!(p.read(|s| s.popup.is_none()), "{popup:?}");
+        }
+        for x in [1., width / 2., width - 1.] {
+            for submenu in [None, Some(Submenu::Copy), Some(Submenu::Open)] {
+                p.update(|s, w, cx| {
+                    let pointer = point(px(x), px(height - 1.));
+                    s.anchor.set(Bounds::new(pointer, Default::default()));
+                    s.show_popup(Popup::Song(0), w, cx);
+                    s.submenu = submenu;
+                });
+                p.draw();
+                let (menu, sub) = (find("song-actions"), find("song-submenu"));
+                assert_eq!(sub.is_some(), submenu.is_some());
+                if menu.is_some() {
+                    check("song-actions");
+                }
+                if let Some(sub) = sub {
+                    check("song-submenu");
+                    // It never hides the menu it belongs to.
+                    assert!(menu.is_none_or(|menu| {
+                        menu.right() <= sub.left() + px(3.) || sub.right() <= menu.left() + px(3.)
+                    }));
+                }
+                p.key("escape");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn menus_follow_the_keyboard() {
+    let mut p = Player::open(390., 844.);
+    let find_tag = |p: &mut Player, text: &'static str| {
+        p.update(|s, _, cx| {
+            s.facets.input.update(cx, |input, cx| {
+                input.content = text.into();
+                cx.notify();
+            })
+        });
+        p.draw();
+    };
+    // Enter takes the first match, and does nothing when there is none.
+    p.press("tags");
+    find_tag(&mut p, "azure");
+    p.key("enter");
+    p.read(|s| assert_eq!(s.query.tags, ["azure"]));
+    find_tag(&mut p, "no such tag");
+    p.key("enter");
+    p.read(|s| assert_eq!(s.query.tags, ["azure"]));
+    find_tag(&mut p, "");
+    p.press("all-facets");
+    p.read(|s| assert!(s.query.tags.is_empty()));
+    p.key("escape");
+
+    // The current field turns around, another one starts in its own direction.
+    p.press("sort");
+    p.key("enter");
+    p.read(|s| assert!(s.prefs.sort == Sort::Title && s.prefs.descending));
+    p.press("sort");
+    p.key("down");
+    p.key("enter");
+    p.read(|s| assert!(s.prefs.sort == Sort::Artist && !s.prefs.descending));
+
+    // A phone has no space beside the menu, so the submenu takes its place.
+    press_right(&mut p.cx, p.win, ("song", 0usize));
+    let copy = placed("Copy").center();
+    move_mouse(&mut p.cx, p.win, copy.x.into(), copy.y.into());
+    p.read(|s| assert_eq!(s.submenu, None));
+    p.press("Copy");
+    p.read(|s| assert_eq!(s.submenu, Some(Submenu::Copy)));
+    assert!(find("Add to queue").is_none());
+    p.press("back");
+    p.read(|s| assert_eq!((s.submenu, s.cursor), (None, 1)));
+    p.key("right");
+    let title = p.read(|s| s.songs[s.order[0]].title.clone());
+    p.key("enter");
+    p.read(|s| assert!(s.popup.is_none()));
+    let copied = p.cx.update(|cx| cx.read_from_clipboard()).unwrap();
+    assert_eq!(copied.text(), Some(title));
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
 fn playing_queueing_and_seeking() {
     let mut p = Player::open(1440., 920.);
     let title = |p: &mut Player| p.read(|s| s.song().unwrap().title.clone());

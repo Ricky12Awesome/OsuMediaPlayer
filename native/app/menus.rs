@@ -1,63 +1,119 @@
+//! Menus and dialogs: one floating surface, one kind of row, and where they go.
 use super::*;
+mod dialogs;
+mod facets;
 mod song;
+pub(super) use facets::Facets;
 pub(super) use song::Submenu;
 
+/// The height of a menu row.
 const ROW: f32 = 32.;
+/// The height of a line between groups of rows, with its margins.
+const SEPARATOR: f32 = 11.;
+/// The height a surface adds around its rows: padding and border on both sides.
+const FRAME: f32 = 14.;
+/// The space kept clear between a surface and the edges of the window.
+const MARGIN: f32 = 12.;
+/// The space between a menu and what opened it.
+const GAP: f32 = 6.;
+/// A cursor that rests on no row, as when the pointer opened the menu.
+const NOWHERE: usize = usize::MAX;
 
-/// The searchable tag and collection menus.
-pub(super) struct Facets {
-    pub input: Entity<TextInput>,
-    text: String,
-    /// The matching rows, as positions in the full list.
-    rows: Vec<usize>,
-    pub scroll: UniformListScrollHandle,
+/// The closest place to `start` that keeps a length inside the window.
+fn fit(start: f32, length: f32, window: f32) -> f32 {
+    start.clamp(MARGIN, (window - length - MARGIN).max(MARGIN))
 }
 
-impl Facets {
-    pub fn new(cx: &mut Cx) -> Self {
-        let input = cx.new(|cx| TextInput::new("Search", cx));
-        cx.observe(&input, |this, input, cx| {
-            if this.facets.text != input.read(cx).content.as_ref() {
-                this.filter_facets(cx);
-                cx.notify();
-            }
-        })
-        .detach();
-        Self {
-            input,
-            text: String::new(),
-            rows: vec![],
-            scroll: Default::default(),
-        }
-    }
-}
-
-fn facet_controls_height(tags: bool) -> f32 {
-    // Border and padding, search, match switch, All row, and two-line footer.
-    14. + 39. + if tags { 40. } else { 0. } + ROW + 4. + 60.
-}
-
-fn fit(start: f32, length: f32, available: f32, margin: f32) -> f32 {
-    start.clamp(margin, (available - length - margin).max(margin))
-}
-
-fn popover(id: &'static str, t: Theme) -> Stateful<Div> {
-    col()
-        .id(id)
+/// What every menu, popover and dialog is drawn on.
+fn surface(id: &'static str, cx: &Cx) -> Stateful<Div> {
+    let t = theme(cx);
+    located(col().id(id))
         .occlude()
+        .p(r(6.))
         .border_1()
         .border_color(t.border)
-        .rounded(r(10.))
+        .rounded(r(12.))
         .bg(t.raised)
-        .text_color(t.text)
         .shadow(floating())
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        // The layer behind closes the popup when it is pressed.
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
 }
 
-// The trigger owns the anchor while its popup is open. Option clicks and
-// pointer movements inside the popup must never relocate it.
+fn separator(cx: &Cx) -> Div {
+    div()
+        .flex_shrink_0()
+        .my(r(5.))
+        .mx(r(10.))
+        .h(r(1.))
+        .bg(theme(cx).border)
+}
+
+/// A row of a menu. Children follow the label, so a count or an icon ends up on the right.
+pub(super) fn option(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    t: Theme,
+    cx: &Cx,
+    action: impl Fn(&mut Music, &mut Window, &mut Cx) + 'static,
+) -> Control {
+    let d = button(id, cx, action)
+        .w_full()
+        .justify_start()
+        .gap(r(8.))
+        .h(r(ROW))
+        .px(r(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .aria_selected(active)
+        .child(div().flex_1().min_w_0().truncate().child(label.into()));
+    animate(d, active, move |d, f| {
+        d.text_color(mix(t.text, t.bright, f.selected)).bg(mix(
+            t.hover.opacity(f.hover),
+            t.accent.opacity(0.13 + 0.06 * f.hover),
+            f.selected,
+        ))
+    })
+}
+/// Marks the row that is in effect.
+fn check(d: Control, active: bool, cx: &Cx) -> Control {
+    d.when(active, |d| {
+        d.child(
+            row()
+                .text_color(theme(cx).accent)
+                .child(glyph("Check", 14.)),
+        )
+    })
+}
+
+/// What a menu shows instead of rows.
+fn nothing(symbol: &str, title: impl Into<SharedString>, text: &'static str, cx: &Cx) -> Div {
+    let t = theme(cx);
+    col()
+        .flex_shrink_0()
+        .items_center()
+        .text_center()
+        .gap(r(4.))
+        .px(r(16.))
+        .py(r(20.))
+        .child(
+            row()
+                .mb(r(4.))
+                .text_color(t.faint)
+                .child(glyph(symbol, 24.)),
+        )
+        .child(
+            div()
+                .w_full()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.into()),
+        )
+        .child(div().small().text_color(t.dim).child(text))
+}
+
 impl Music {
+    // The trigger owns the anchor while its popup is open. Option clicks and
+    // pointer movements inside the popup must never relocate it.
     pub(super) fn popup_button(
         &self,
         id: impl Into<ElementId>,
@@ -103,51 +159,6 @@ impl Music {
             }))
     }
 
-    fn facet_height(&self, tags: bool) -> f32 {
-        let b = self.anchor.get();
-        let below = self.height() - f32::from(b.bottom()) / self.zoom;
-        let above = f32::from(b.top()) / self.zoom;
-        let chrome = facet_controls_height(tags);
-        let wanted = ROW * self.facets.rows.len().clamp(1, 8) as f32;
-        wanted.min(above.max(below) - chrome - 18.).max(ROW)
-    }
-}
-
-pub(super) fn option(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    active: bool,
-    t: Theme,
-    cx: &Cx,
-    action: impl Fn(&mut Music, &mut Window, &mut Cx) + 'static,
-) -> Control {
-    let d = button(id, cx, action)
-        .w_full()
-        .justify_start()
-        .gap(r(8.))
-        .h(r(ROW))
-        .px(r(9.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .aria_selected(active)
-        .child(div().flex_1().min_w_0().truncate().child(label.into()));
-    animate(d, active, move |d, f| {
-        let normal = mix(t.dim, t.pale, f.hover);
-        let hover = (0.1 * f.hover).max(0.17 * f.press);
-        let selected = 0.05 + 0.13 * f.hover;
-        d.text_color(mix(normal, t.bright, f.selected))
-            .bg(t.accent.opacity(hover + (selected - hover) * f.selected))
-            .when(active, |s| {
-                s.child(
-                    row()
-                        .flex_shrink_0()
-                        .text_color(t.accent)
-                        .child(glyph("Check", 13.)),
-                )
-            })
-    })
-}
-
-impl Music {
     pub(super) fn choose_folder(&mut self, cx: &mut Cx) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -167,659 +178,275 @@ impl Music {
         })
         .detach();
     }
+
     pub(super) fn show_popup(&mut self, menu: Popup, w: &mut Window, cx: &mut Cx) {
         self.popup = Some(menu);
         self.submenu = None;
-        self.cursor = 0;
-        if matches!(menu, Popup::Picker(_)) {
-            self.cursor = self.panel.picker.as_ref().map_or(0, |p| p.selected);
-        }
-        if menu == Popup::Shortcuts {
-            self.shortcuts_scroll.set_offset(point(px(0.), px(0.)));
-        }
-        if let Popup::Color(i) = menu {
-            self.start_color(i);
-        }
-        if matches!(menu, Popup::Tags | Popup::Collections) {
-            self.facets.input.update(cx, |i, cx| {
-                i.reset(w, cx);
-                i.placeholder = if menu == Popup::Tags {
-                    "Search tags…"
-                } else {
-                    "Search collections…"
-                }
-                .into();
-            });
-            self.filter_facets(cx);
-            let selected = if menu == Popup::Tags {
-                self.tags
-                    .iter()
-                    .position(|(n, _)| self.query.tags.contains(n))
-            } else {
-                self.collections
-                    .iter()
-                    .position(|(n, _)| n == &self.query.collection)
-            };
-            if let Some(at) = selected {
-                self.cursor = at + 1;
-                self.facets
-                    .scroll
-                    .scroll_to_item(at, ScrollStrategy::Nearest);
-            }
-            self.facets.input.update(cx, |i, cx| i.focus(w, cx));
-        }
-        if menu == Popup::Sort {
-            self.cursor = Sort::ALL
+        self.cursor = match menu {
+            Popup::Picker(_) => self.panel.picker.as_ref().map_or(0, |p| p.selected),
+            Popup::Sort => Sort::ALL
                 .iter()
-                .position(|(id, _)| *id == self.prefs.sort)
-                .unwrap_or_default();
+                .position(|(sort, _)| *sort == self.prefs.sort)
+                .unwrap_or_default(),
+            _ => 0,
+        };
+        match menu {
+            Popup::Tags | Popup::Collections => self.open_facets(menu == Popup::Tags, w, cx),
+            Popup::Shortcuts => self.shortcuts_scroll.set_offset(Point::default()),
+            Popup::Color(i) => self.start_color(i),
+            _ => {}
         }
         cx.notify();
     }
-    pub(super) fn filter_facets(&mut self, cx: &Cx) {
-        self.facets.text = self.facets.input.read(cx).content.to_string();
-        let text = query::norm(&self.facets.text);
-        let terms: Vec<_> = text.split_whitespace().collect();
-        let rows = if self.popup == Some(Popup::Tags) {
-            &self.tags
-        } else {
-            &self.collections
-        };
-        self.facets.rows = (0..rows.len())
-            .filter(|i| {
-                terms.is_empty() || {
-                    let s = query::norm(&rows[*i].0);
-                    terms.iter().all(|term| s.contains(term))
-                }
-            })
-            .collect();
-        self.cursor = 0;
-        self.facets.scroll.scroll_to_item(0, ScrollStrategy::Top);
-    }
-    fn select_facet(&mut self, at: Option<usize>, w: &mut Window, cx: &mut Cx) {
-        if self.popup == Some(Popup::Tags) {
-            if let Some(at) = at {
-                let name = &self.tags[at].0;
-                if self.query.tags.contains(name) {
-                    self.query.tags.retain(|s| s != name);
-                } else {
-                    self.query.tags.push(name.clone());
-                }
-            } else {
-                self.query.tags.clear();
-            }
-            self.cursor = at
-                .and_then(|i| self.facets.rows.iter().position(|row| *row == i))
-                .map_or(0, |p| p + 1);
-            w.focus(&self.facets.input.focus_handle(cx), cx);
-        } else {
-            self.query.collection = at
-                .map(|i| self.collections[i].0.clone())
-                .unwrap_or_default();
-            self.popup = None;
-            w.focus(&self.focus, cx);
-        }
-        self.requery(false, cx);
-    }
+
+    /// Picking the current field again turns its direction around.
     fn sort(&mut self, at: usize, cx: &mut Cx) {
-        self.prefs.sort = Sort::ALL[at].0;
-        self.prefs.descending = self.prefs.sort.starts_descending();
+        let sort = Sort::ALL[at].0;
+        self.prefs.descending = if sort == self.prefs.sort {
+            !self.prefs.descending
+        } else {
+            sort.starts_descending()
+        };
+        self.prefs.sort = sort;
         self.popup = None;
         self.requery(false, cx);
         self.changed(cx);
     }
+
     pub(super) fn popup_key(&mut self, key: &str, w: &mut Window, cx: &mut Cx) -> bool {
-        let n = match self.popup {
+        let facets = matches!(self.popup, Some(Popup::Tags | Popup::Collections));
+        let rows = match self.popup {
             Some(Popup::Sort) => Sort::ALL.len(),
-            Some(Popup::Tags | Popup::Collections) => {
-                let last = self.facets.rows.len();
-                let pos = self.cursor;
-                let page =
-                    (self.facet_height(self.popup == Some(Popup::Tags)) / ROW).floor() as usize;
-                match key {
-                    "down" => self.cursor = (pos + 1).min(last),
-                    "up" => self.cursor = pos.saturating_sub(1),
-                    "pagedown" => self.cursor = (pos + page).min(last),
-                    "pageup" => self.cursor = pos.saturating_sub(page),
-                    "enter" => self.select_facet(
-                        pos.checked_sub(1)
-                            .and_then(|p| self.facets.rows.get(p))
-                            .copied(),
-                        w,
-                        cx,
-                    ),
-                    _ => return false,
-                }
-                self.facets
-                    .scroll
-                    .scroll_to_item(self.cursor.saturating_sub(1), ScrollStrategy::Nearest);
-                cx.notify();
-                return true;
-            }
             Some(Popup::Picker(_)) => self.panel.picker.as_ref().map_or(0, |p| p.labels.len()),
-            Some(Popup::Song(index)) => {
-                if key == "right" {
-                    self.submenu = Some(Submenu::Copy);
-                }
-                if key == "left" {
-                    self.submenu = None;
-                }
-                if key == "enter" && self.submenu.is_none() {
-                    self.queue.pending.push_back(index);
-                    self.popup = None;
-                }
-                cx.notify();
-                return true;
-            }
+            // The first position is above the list, on what clears the filter.
+            Some(Popup::Tags | Popup::Collections) => self.facets.rows.len() + 1,
+            Some(Popup::Song(index)) => self.song_rows(index),
             _ => return false,
         };
-        if n == 0 {
+        let Some(last) = rows.checked_sub(1) else {
             return false;
-        }
+        };
         match key {
-            "down" => self.cursor = (self.cursor + 1).min(n - 1),
-            "up" => self.cursor = self.cursor.saturating_sub(1),
-            "home" => self.cursor = 0,
-            "end" => self.cursor = n - 1,
+            "down" => self.cursor = self.cursor.wrapping_add(1).min(last),
+            "up" => self.cursor = self.cursor.saturating_sub(1).min(last),
+            "pagedown" if facets => self.cursor = (self.cursor + self.facets_page()).min(last),
+            "pageup" if facets => self.cursor = self.cursor.saturating_sub(self.facets_page()),
+            // These edit the search text of a tag or collection menu.
+            "home" if !facets => self.cursor = 0,
+            "end" if !facets => self.cursor = last,
+            "space" if facets => return false,
             "enter" | "space" => match self.popup {
                 Some(Popup::Sort) => self.sort(self.cursor, cx),
                 Some(Popup::Picker(_)) => self.pick(self.cursor, cx),
-                _ => return false,
+                Some(Popup::Song(index)) => self.pick_song_row(index, cx),
+                _ => self.pick_facet(w, cx),
             },
+            "left" | "right" if matches!(self.popup, Some(Popup::Song(_))) => {
+                self.step_submenu(key == "right")
+            }
             _ => return false,
+        }
+        if facets {
+            self.facets
+                .scroll
+                .scroll_to_item(self.cursor.saturating_sub(1), ScrollStrategy::Nearest);
         }
         cx.notify();
         true
     }
-    fn facet_menu(&self, tags: bool, height: f32, cx: &Cx) -> Div {
-        let t = self.theme();
-        let all = if tags {
-            self.query.tags.is_empty()
-        } else {
-            self.query.collection.is_empty()
-        };
-        col()
-            .flex_shrink_0()
-            .child(
-                row()
-                    .h(r(33.))
-                    .mb(r(6.))
-                    .gap(r(7.))
-                    .rounded(r(5.))
-                    .px(r(8.))
-                    .bg(t.field)
-                    .text_color(t.faint)
-                    .border_1()
-                    .border_color(t.accent)
-                    .child(glyph("Search", 14.))
-                    .child(self.facets.input.clone())
-                    .when(!self.facets.text.is_empty(), |d| {
-                        d.child(
-                            icon("clear-facet", "X", 13., "Clear search", cx, |s, w, cx| {
-                                s.facets.input.update(cx, |i, cx| {
-                                    i.reset(w, cx);
-                                    i.focus(w, cx);
-                                })
-                            })
-                            .text_color(t.dim)
-                            .w(r(18.))
-                            .h(r(20.)),
-                        )
-                    }),
-            )
-            .when(tags, |d| {
-                d.child(
-                    row()
-                        .px(r(5.))
-                        .h(r(34.))
-                        .mb(r(6.))
-                        .text_color(t.dim)
-                        .child(div().flex_1().child("Match tags"))
-                        .child(segmented(
-                            "Match",
-                            &[(true, "All"), (false, "Any")],
-                            self.query.tag_all,
-                            cx,
-                            |s, all, w, cx| {
-                                s.query.tag_all = all;
-                                w.focus(&s.facets.input.focus_handle(cx), cx);
-                                s.requery(false, cx);
-                            },
-                        )),
-                )
-            })
-            .child(
-                self.option_cursor(
-                    option(
-                        "all-facets",
-                        if tags { "All tags" } else { "All collections" },
-                        all,
-                        t,
-                        cx,
-                        |s, w, cx| s.select_facet(None, w, cx),
-                    ),
-                    0,
-                    cx,
-                )
-                .rounded_b_none()
-                .mb(r(4.))
-                .border_b_1()
-                .border_color(t.border),
-            )
-            .child(if self.facets.rows.is_empty() {
-                row()
-                    .h(r(height))
-                    .justify_center()
-                    .text_color(t.dim)
-                    .child("No matching filters")
-            } else {
-                div()
-                    .relative()
-                    .pr(r(5.))
-                    .child(
-                        uniform_list(
-                            "facet-options",
-                            self.facets.rows.len(),
-                            cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                                let items = if tags { &s.tags } else { &s.collections };
-                                range
-                                    .map(|at| {
-                                        let i = s.facets.rows[at];
-                                        let (value, n) = &items[i];
-                                        let selected = if tags {
-                                            s.query.tags.contains(value)
-                                        } else {
-                                            s.query.collection == *value
-                                        };
-                                        s.option_cursor(
-                                            option(
-                                                ("facet", i),
-                                                value.clone(),
-                                                selected,
-                                                t,
-                                                cx,
-                                                move |s, w, cx| s.select_facet(Some(i), w, cx),
-                                            ),
-                                            at + 1,
-                                            cx,
-                                        )
-                                        .tooltip(hint(value.clone()))
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_color(t.faint)
-                                                .child(count(*n)),
-                                        )
-                                    })
-                                    .collect()
-                            }),
-                        )
-                        .track_scroll(&self.facets.scroll)
-                        .h(r(height)),
-                    )
-                    .child(self.scrollbar(ScrollTarget::Facets, cx))
-            })
-            .child(
-                row()
-                    .mt(r(5.))
-                    .pt(r(9.))
-                    .pb(r(1.))
-                    .gap(r(if tags { 10. } else { 6. }))
-                    .px(r(4.))
-                    .border_t_1()
-                    .border_color(t.border)
-                    .text_color(t.faint)
-                    .justify_between()
-                    .items_start()
-                    .child(div().min_w_0().flex_shrink(1.).child(format!(
-                        "{} {}",
-                        count(self.facets.rows.len()),
-                        if self.facets.text.is_empty() {
-                            "available"
-                        } else {
-                            "matches"
-                        }
-                    )))
-                    .child(div().min_w_0().flex_shrink(1.).child(if tags {
-                        "Click to select · Enter"
-                    } else {
-                        "↑↓ · Enter to select"
-                    })),
-            )
+
+    /// The space above and below the button that opened the popup.
+    fn beside_trigger(&self) -> (f32, f32) {
+        let trigger = self.anchor.get();
+        let above = f32::from(trigger.top()) / self.zoom;
+        let below = self.height() - f32::from(trigger.bottom()) / self.zoom;
+        (above - GAP - MARGIN, below - GAP - MARGIN)
     }
-    fn queue_menu(&self, cx: &Cx) -> Div {
-        col()
-            .child(
-                row()
-                    .justify_between()
-                    .px(r(9.))
-                    .py(r(6.))
-                    .child(div().font_weight(FontWeight::BOLD).child("Up next"))
-                    .child(
-                        text_button("Clear queue", cx, |s, _, _| s.queue.pending.clear())
-                            .disabled(self.queue.pending.is_empty()),
-                    ),
-            )
-            .when(self.queue.pending.is_empty(), |d| {
-                d.child(
-                    div()
-                        .p(r(10.))
-                        .text_color(theme(cx).dim)
-                        .child("Right-click a song and choose Add to queue."),
-                )
-            })
-            .child(
-                uniform_list(
-                    "pending",
-                    self.queue.pending.len(),
-                    cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                        range
-                            .map(|i| {
-                                let song = &s.songs[s.queue.pending[i]];
-                                row()
-                                    .w_full()
-                                    .h(r(58.))
-                                    .px(r(9.))
-                                    .gap(r(8.))
-                                    .border_t_1()
-                                    .border_color(s.theme().border)
-                                    .child(
-                                        col()
-                                            .flex_1()
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .child(s.prefs.title(song).to_string()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .text_color(theme(cx).dim)
-                                                    .child(s.prefs.artist(song).to_string()),
-                                            ),
-                                    )
-                                    .child(icon(
-                                        ("remove", i),
-                                        "X",
-                                        16.,
-                                        "Remove from queue",
-                                        cx,
-                                        move |s, _, _| {
-                                            s.queue.pending.remove(i);
-                                        },
-                                    ))
-                            })
-                            .collect()
-                    }),
-                )
-                .h(r(58. * self.queue.pending.len().min(6) as f32)),
-            )
-    }
-    fn modal(&self, kind: Popup, cx: &Cx) -> Div {
-        let t = self.theme();
-        let shortcuts = kind == Popup::Shortcuts;
-        let reset = kind == Popup::Reset;
-        let title = if shortcuts {
-            "Keyboard shortcuts"
-        } else if reset {
-            "Reset settings to defaults?"
+
+    /// A surface under its trigger, or above it if only that side has the space.
+    /// One that fits on neither side slides over the trigger.
+    fn dropdown(&self, width: f32, height: f32, cx: &Cx) -> Stateful<Div> {
+        let trigger = self.anchor.get();
+        let (left, right) = (
+            f32::from(trigger.left()) / self.zoom,
+            f32::from(trigger.right()) / self.zoom,
+        );
+        let width = width.min(self.width() - 2. * MARGIN);
+        // Without space to the right, line up with the trigger's other edge.
+        let x = if left + width + MARGIN <= self.width() {
+            left
         } else {
-            "Delete index cache?"
+            right - width
         };
-        if shortcuts {
-            return col()
-                .p(r(20.))
-                .child(
-                    row()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(r(23.))
-                                .line_height(r(29.))
-                                .font_weight(FontWeight::BLACK)
-                                .child(title),
-                        )
-                        .child(icon("close-dialog", "X", 18., "Close", cx, |s, _, _| {
-                            s.popup = None
-                        })),
-                )
-                .flex_shrink_0()
-                .gap_0()
-                .child(div().h(r(24.)))
-                .children(interaction::SHORTCUTS.iter().map(|(name, key)| {
-                    row()
-                        .flex_shrink_0()
-                        .h(r(55.))
-                        .justify_between()
-                        .border_b_1()
-                        .border_color(t.border)
-                        .text_color(t.dim)
-                        .child(*name)
-                        .child(
-                            div()
-                                .bg(t.field)
-                                .text_color(t.text)
-                                .px(r(7.))
-                                .py(r(4.))
-                                .border_1()
-                                .border_color(t.border)
-                                .rounded(r(4.))
-                                .child(*key),
-                        )
-                }));
+        let (above, below) = self.beside_trigger();
+        let up = below < height && above > below;
+        let inset = self.height() - if up { above } else { below } - MARGIN;
+        let y = r(fit(inset, height, self.height()));
+        surface("popup", cx)
+            .absolute()
+            .left(r(fit(x, width, self.width())))
+            .map(|d| if up { d.bottom(y) } else { d.top(y) })
+            .w(r(width))
+            .max_h(r(self.height() - 2. * MARGIN))
+    }
+
+    fn sort_menu(&self, cx: &Cx) -> Stateful<Div> {
+        let t = theme(cx);
+        let (symbol, direction) = if self.prefs.descending {
+            ("ArrowDownWideNarrow", "descending")
+        } else {
+            ("ArrowUpWideNarrow", "ascending")
+        };
+        let rows = Sort::ALL.iter().enumerate().map(|(i, (sort, label))| {
+            let active = self.prefs.sort == *sort;
+            let d = option(("sort", i), *label, active, t, cx, move |s, _, cx| {
+                s.sort(i, cx)
+            })
+            .when(active, |d| {
+                d.aria_label(format!("{label}, {direction}"))
+                    .child(row().text_color(t.accent).child(glyph(symbol, 15.)))
+            });
+            self.option_cursor(d, i, cx)
+        });
+        self.dropdown(180., FRAME + ROW * Sort::ALL.len() as f32, cx)
+            .overflow_y_scroll()
+            .children(rows)
+    }
+
+    fn queue_menu(&self, cx: &Cx) -> Stateful<Div> {
+        const QUEUED: f32 = 52.;
+        let pending = &self.queue.pending;
+        let bottom = self.transport_height() + 8.;
+        let menu = surface("popup", cx)
+            .absolute()
+            .right(r(MARGIN))
+            .bottom(r(bottom))
+            .w(r(340_f32.min(self.width() - 2. * MARGIN)))
+            .max_h(r(self.height() - bottom - MARGIN));
+        if pending.is_empty() {
+            return menu.child(nothing(
+                "ListMusic",
+                "Nothing up next",
+                "Right-click a song to add it to the queue.",
+                cx,
+            ));
         }
-        let message = if reset {
-            "Playback, layout, appearance, and sorting preferences will be restored. Your song list folder, favorites, and cached files will be kept."
-        } else {
-            "The song list index will be rebuilt from your osu!lazer files the next time you refresh."
-        };
-        let symbol = if reset { "RefreshCw" } else { "Trash2" };
-        col()
-            .p(r(18.))
-            .gap(r(22.))
-            .child(
-                row()
-                    .items_start()
-                    .gap(r(13.))
-                    .child(
-                        row()
-                            .flex_shrink_0()
-                            .p(r(9.))
-                            .rounded(r(9.))
-                            .border_1()
-                            .border_color(t.danger)
-                            .bg(t.danger.opacity(0.2))
-                            .text_color(t.text)
-                            .child(glyph(symbol, 19.)),
-                    )
-                    .child(
-                        col()
-                            .flex_1()
-                            .gap(r(7.))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::BLACK)
-                                    .text_size(r(18.))
-                                    .line_height(r(25.))
-                                    .child(title),
-                            )
-                            .child(div().text_color(t.dim).line_height(r(25.6)).child(message)),
-                    ),
+        menu.child(
+            row()
+                .flex_shrink_0()
+                .justify_between()
+                .h(r(36.))
+                .pl(r(8.))
+                .pr(r(4.))
+                .mb(r(2.))
+                .child(div().title().child("Up next"))
+                .child(text_button("Clear", cx, |s, _, _| s.queue.pending.clear())),
+        )
+        .child(
+            uniform_list(
+                "pending",
+                pending.len(),
+                cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                    range.map(|i| s.queued_row(i, QUEUED, cx)).collect()
+                }),
             )
-            .child(
-                row()
-                    .justify_end()
-                    .gap(r(8.))
-                    .child(action("Cancel", "", cx, |s, _, _| s.popup = None))
-                    .child(danger(
-                        action(
-                            if reset {
-                                "Reset settings"
-                            } else {
-                                "Delete cache"
-                            },
-                            symbol,
-                            cx,
-                            move |s, w, cx| {
-                                s.popup = None;
-                                if reset {
-                                    s.set(cx, Preferences::reset);
-                                    s.apply_volume();
-                                    s.clear_filters(w, cx);
-                                } else if let Err(e) =
-                                    std::fs::remove_file(library::cache_file(&s.cache))
-                                    && e.kind() != std::io::ErrorKind::NotFound
-                                {
-                                    s.error = Some(e.to_string());
-                                } else {
-                                    s.cache_bytes = 0;
-                                }
-                            },
-                        ),
-                        cx,
-                    )),
-            )
+            .min_h(r(QUEUED))
+            .h(r(QUEUED * pending.len().min(7) as f32)),
+        )
     }
+
+    fn queued_row(&mut self, at: usize, height: f32, cx: &mut Cx) -> Control {
+        let t = theme(cx);
+        let index = self.queue.pending[at];
+        let art = self.thumb(Some(index), 36., false, cx);
+        let song = &self.songs[index];
+        let title = self.prefs.title(song).to_owned();
+        let artist = self.prefs.artist(song).to_owned();
+        let remove = icon(
+            ("remove", at),
+            "X",
+            15.,
+            format!("Remove {title} from the queue"),
+            cx,
+            move |s, _, _| {
+                s.queue.pending.remove(at);
+            },
+        )
+        .size(r(36.));
+        let d = row()
+            .id(("queued", at))
+            .w_full()
+            .h(r(height))
+            .pl(r(8.))
+            .pr(r(4.))
+            .gap(r(10.))
+            .rounded(r(8.))
+            .child(art)
+            .child(
+                col()
+                    .flex_1()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(div().truncate().small().text_color(t.dim).child(artist)),
+            );
+        animate(d, false, move |d, f| {
+            d.bg(t.hover.opacity(f.hover))
+                // Touch has no hover, so the button never disappears entirely.
+                .child(div().opacity(0.5 + 0.5 * f.hover).child(remove))
+        })
+    }
+
     pub(super) fn overlay(&self, kind: Popup, cx: &Cx) -> Div {
-        let t = self.theme();
-        let modal = matches!(kind, Popup::Shortcuts | Popup::Reset | Popup::Cache);
-        let dismiss = |this: &mut Self, _: &MouseDownEvent, w: &mut Window, cx: &mut Cx| {
-            if this.panel.color.is_some() {
-                this.finish_color(true, cx);
-            } else {
-                this.popup = None;
-            }
-            w.focus(&this.focus, cx);
-            cx.stop_propagation();
-            cx.notify();
-        };
+        let trigger_width = f32::from(self.anchor.get().size.width) / self.zoom;
         let layer = row()
             .absolute()
             .inset_0()
             .size_full()
             .occlude()
             .justify_center()
-            .when(modal, |d| d.bg(black().opacity(0.6)))
-            .on_mouse_down(MouseButton::Left, cx.listener(dismiss))
-            .when(!modal, |d| {
-                d.on_mouse_down(MouseButton::Right, cx.listener(dismiss))
-            });
-        let trigger = self.anchor.get();
-        let trigger_width = f32::from(trigger.size.width) / self.zoom;
-        let (width, height, content): (f32, f32, Div) = match kind {
-            Popup::Song(index) => return layer.child(self.song_menu(index, cx)),
-            Popup::Queue => (352., 0., self.queue_menu(cx)),
-            Popup::Tags | Popup::Collections => {
-                let tags = kind == Popup::Tags;
-                let height = self.facet_height(tags);
-                (
-                    trigger_width.clamp(250., 340.),
-                    height + facet_controls_height(tags),
-                    self.facet_menu(tags, height, cx),
+            .on_any_mouse_down(cx.listener(|this, _, w, cx| {
+                if this.panel.color.is_some() {
+                    this.finish_color(true, cx);
+                } else {
+                    this.popup = None;
+                }
+                w.focus(&this.focus, cx);
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        let menu = match kind {
+            Popup::Song(index) => return layer.children(self.song_menu(index, cx)),
+            Popup::Tags | Popup::Collections => self.facet_menu(kind == Popup::Tags, cx),
+            Popup::Sort => self.sort_menu(cx),
+            Popup::Queue => self.queue_menu(cx),
+            Popup::Picker(_) => {
+                let rows = self.panel.picker.as_ref().map_or(0, |p| p.labels.len());
+                self.dropdown(
+                    trigger_width.clamp(150., 230.),
+                    FRAME + ROW * rows as f32,
+                    cx,
                 )
+                .overflow_y_scroll()
+                .child(self.picker_menu(cx).flex_shrink_0())
             }
-            Popup::Sort => (
-                trigger_width.clamp(130., 180.),
-                ROW * Sort::ALL.len() as f32 + 14.,
-                col()
-                    .flex_shrink_0()
-                    .children(Sort::ALL.iter().enumerate().map(|(i, (id, label))| {
-                        self.option_cursor(
-                            option(
-                                ("sort", i),
-                                *label,
-                                self.prefs.sort == *id,
-                                t,
-                                cx,
-                                move |s, _, cx| s.sort(i, cx),
-                            ),
-                            i,
-                            cx,
-                        )
-                    })),
-            ),
-            Popup::Picker(_) => (
-                trigger_width.clamp(150., 230.),
-                self.panel.picker.as_ref().map_or(0, |p| p.labels.len()) as f32 * ROW + 14.,
-                self.picker_menu(cx).flex_shrink_0(),
-            ),
-            Popup::Color(index) => (272., 352., self.color_menu(index, cx)),
-            Popup::Cache | Popup::Reset => (410., 0., self.modal(kind, cx)),
-            Popup::Shortcuts => (470., 0., self.modal(kind, cx)),
+            Popup::Color(index) => self
+                .dropdown(272., 352., cx)
+                .overflow_y_scroll()
+                .child(self.color_menu(index, cx).flex_shrink_0()),
+            Popup::Shortcuts => return dim(layer).child(self.shortcuts(cx)),
+            Popup::Reset | Popup::Cache => {
+                return dim(layer).child(self.confirm(kind == Popup::Reset, cx));
+            }
         };
-        let width = width.min(self.width() - 24.);
-        let height = height.min(self.height() - 24.);
-        let x = if matches!(kind, Popup::Color(_)) {
-            f32::from(trigger.right()) / self.zoom - width
-        } else {
-            f32::from(trigger.left()) / self.zoom
-        };
-        let bottom = f32::from(trigger.bottom()) / self.zoom;
-        let above = f32::from(trigger.top()) / self.zoom;
-        let below = self.height() - bottom;
-        let flip = below < height + 18. && above > below;
-        let panel = popover("popup", t)
-            .w(r(width))
-            .max_h(r(self.height() - 24.))
-            .when(modal, |d| {
-                d.max_h(relative(0.90))
-                    .rounded(r(16.))
-                    .bg(t.raised)
-                    .text_color(t.text)
-                    .shadow(vec![BoxShadow {
-                        inset: false,
-                        color: black().opacity(0.6),
-                        offset: point(px(0.), px(25.)),
-                        blur_radius: px(60.),
-                        spread_radius: px(0.),
-                    }])
-            })
-            .when(!modal && kind != Popup::Queue, |d| {
-                d.absolute()
-                    .left(r(fit(x, width, self.width(), 12.)))
-                    .when(flip, |d| {
-                        d.bottom(r(fit(
-                            self.height() - above + 6.,
-                            height,
-                            self.height(),
-                            12.,
-                        )))
-                    })
-                    .when(!flip, |d| {
-                        d.top(r(fit(bottom + 6., height, self.height(), 12.)))
-                    })
-            })
-            .when(kind == Popup::Queue, |d| {
-                d.absolute()
-                    .right(r(12.))
-                    .bottom(r(self.transport_height() + 8.))
-            });
-        let panel = if kind == Popup::Shortcuts {
-            panel
-                .relative()
-                .child(
-                    col()
-                        .id("shortcut-rows")
-                        .overflow_y_scroll()
-                        .track_scroll(&self.shortcuts_scroll)
-                        .p(r(6.))
-                        .pr(r(11.))
-                        .child(content),
-                )
-                .child(self.scrollbar(ScrollTarget::Shortcuts, cx))
-        } else {
-            panel.overflow_y_scroll().p(r(6.)).child(content)
-        };
-        let panel = if matches!(kind, Popup::Cache | Popup::Reset) {
-            panel
-                .with_animation("confirm-in", fade(140), |d, f| {
-                    d.relative().top(r(4. * (1. - f)))
-                })
-                .into_any_element()
-        } else {
-            panel.into_any_element()
-        };
-        layer.child(panel)
+        layer.child(menu)
     }
+}
+
+/// Dialogs ask for an answer, so the player steps back behind them.
+fn dim(layer: Div) -> Div {
+    layer.bg(black().opacity(0.6))
 }
