@@ -6,7 +6,7 @@ OsuMediaPlayer is a Rust and GPUI desktop app for playing music from osu!lazer. 
 
 ## Project layout
 
-- `native/main.rs` parses the command line, sets up GPUI, and opens the window.
+- `native/main.rs` parses the command line, sets up GPUI, and opens the window. `native/linux.rs` prepares the Linux process first.
 - `native/app.rs` and `native/app/` contain the UI: the song list, stage, transport, menus, settings, and shared controls and motion.
 - `native/library.rs` and `native/realm/` locate the osu!lazer directory, read `client.realm` through a small C++ bridge to Realm Core, and maintain the saved index.
 - `native/query.rs` and `native/query/` contain search, filtering, sorting, and facets. `native/queue.rs` contains playback order and history.
