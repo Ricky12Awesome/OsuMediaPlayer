@@ -555,6 +555,15 @@ fn playing_queueing_and_seeking() {
     let seek = placed("seek").center();
     click(&mut p.cx, p.win, seek, MouseButton::Left);
     p.read(|s| assert!((s.position - s.duration * 0.5).abs() < 0.05));
+    // The playback position keeps its own label beside the time under the pointer.
+    move_mouse(&mut p.cx, p.win, f32::from(seek.x) + 1., seek.y.into());
+    let (current, hovered) = (placed("current-time"), placed("hovered-time"));
+    assert!(current.right() <= hovered.left() || current.left() >= hovered.right());
+    button_down(&mut p.cx, p.win, seek, MouseButton::Left);
+    assert!(find("current-time").is_some() && find("hovered-time").is_none());
+    button_up(&mut p.cx, p.win, seek, MouseButton::Left);
+    move_mouse(&mut p.cx, p.win, 720., 300.);
+    assert!(find("current-time").is_none() && find("hovered-time").is_none());
 
     p.update(|s, _, _| s.queue.pending.extend([0, 1]));
     p.draw();

@@ -4,6 +4,32 @@ use super::*;
 /// The diameter of the scrubber's thumb.
 pub(super) const SCRUBBER: f32 = 10.;
 
+/// The space between the two time bubbles, and between them and the window's edges.
+const BUBBLE_GAP: f32 = 4.;
+
+/// The left edge and width of a bubble centered on `x` but kept inside the window.
+fn centered(x: f32, w: f32, width: f32) -> (f32, f32) {
+    let last = (width - w - BUBBLE_GAP).max(BUBBLE_GAP);
+    ((x - w / 2.).clamp(BUBBLE_GAP, last), w)
+}
+
+/// Moves a bubble next to `other` if they would overlap, to the nearer side with room.
+fn beside((left, w): (f32, f32), other: (f32, f32), width: f32) -> (f32, f32) {
+    let before = other.0 - BUBBLE_GAP - w;
+    let after = other.0 + other.1 + BUBBLE_GAP;
+    if left <= before || left >= after {
+        return (left, w);
+    }
+    let fits_before = before >= BUBBLE_GAP;
+    let fits_after = after + w + BUBBLE_GAP <= width;
+    let nearer_before = left - before < after - left;
+    if fits_before && (nearer_before || !fits_after) {
+        (before, w)
+    } else {
+        (after, w)
+    }
+}
+
 impl Music {
     fn play_button(&self, cx: &Cx) -> Control {
         let t = theme(cx);
@@ -274,14 +300,13 @@ impl Music {
                     .shadow_sm(),
             )
             .when(hot > 0., |d| {
-                let at = self.motion.last_preview;
-                let w = 64.;
-                d.child(
-                    div()
+                let bubble = |id: &'static str, (left, w): (f32, f32)| {
+                    located(row().id(id))
                         .absolute()
                         .bottom(r(14. + 4. * hot))
-                        .left(r((at * width - w / 2.).clamp(4., (width - w - 4.).max(4.))))
+                        .left(r(left))
                         .w(r(w))
+                        .justify_center()
                         .py(r(4.))
                         .rounded(r(7.))
                         .bg(t.raised)
@@ -291,8 +316,26 @@ impl Music {
                         .opacity(hot)
                         .small()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_center()
-                        .child(duration(at as f64 * self.duration)),
+                };
+                let at = self.motion.last_preview;
+                let thumb = (width - SCRUBBER) * progress + SCRUBBER / 2.;
+                let hour = self.duration >= 3600.;
+                let hovered = (!scrubbing).then(|| centered(at * width, 64., width));
+                let current = centered(thumb, if hour { 136. } else { 100. }, width);
+                let current = hovered.map_or(current, |h| beside(current, h, width));
+                d.child(
+                    bubble("current-time", current)
+                        .child(duration(progress as f64 * self.duration))
+                        .child(
+                            div()
+                                .text_color(t.dim)
+                                .child(format!("\u{a0}/ {}", duration(self.duration))),
+                        ),
+                )
+                .children(
+                    hovered.map(|h| {
+                        bubble("hovered-time", h).child(duration(at as f64 * self.duration))
+                    }),
                 )
             })
     }
@@ -427,5 +470,31 @@ impl Music {
                 .child(side().justify_end().child(extras))
         };
         bar.child(self.scrubber(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BUBBLE_GAP, beside, centered};
+
+    #[test]
+    fn time_bubbles_never_overlap_or_leave_the_window() {
+        for width in [360., 1440.] {
+            for w in [100., 136.] {
+                for (at, thumb) in (0..=100).flat_map(|a| (0..=100).map(move |b| (a, b))) {
+                    let x = |percent: i32| width * percent as f32 / 100.;
+                    let hovered = centered(x(at), 64., width);
+                    let (left, w) = beside(centered(x(thumb), w, width), hovered, width);
+                    assert!(left >= BUBBLE_GAP && left + w + BUBBLE_GAP <= width);
+                    assert!(
+                        left + w + BUBBLE_GAP <= hovered.0 + 0.01
+                            || left + 0.01 >= hovered.0 + hovered.1 + BUBBLE_GAP,
+                        "{at}% over {thumb}% at {width}"
+                    );
+                }
+            }
+        }
+        // Far apart, each stays centered on its own position.
+        assert_eq!(beside((100., 100.), (600., 64.), 1000.), (100., 100.));
     }
 }
