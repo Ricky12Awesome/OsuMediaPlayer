@@ -15,7 +15,8 @@ use std::{
 
 #[derive(Default)]
 pub struct Visualizer {
-    settings: Option<std::sync::Arc<Settings>>,
+    /// The settings as they came in, and sanitized.
+    settings: Option<(Settings, std::sync::Arc<Settings>)>,
     signal: signal::Signal,
     clock: FrameClock,
     angle: f32,
@@ -71,13 +72,13 @@ impl Visualizer {
             *self = Self::default();
             return None;
         }
-        let changed = self.settings.as_deref() != Some(settings);
+        let changed = !matches!(&self.settings, Some((source, _)) if source == settings);
         if changed {
-            let mut settings = settings.clone();
-            settings.sanitize();
-            self.settings = Some(settings.into());
+            let mut sanitized = settings.clone();
+            sanitized.sanitize();
+            self.settings = Some((settings.clone(), sanitized.into()));
         }
-        let settings = self.settings.clone()?;
+        let settings = self.settings.as_ref()?.1.clone();
         let reduced = settings.respect_reduced_motion && cx.reduce_motion();
         if let Some(dt) = self
             .clock
@@ -205,5 +206,24 @@ mod tests {
         assert!(clock.advance(now, 30, true).is_some());
         assert_eq!(clock.advance(now, 30, false), None);
         assert!(clock.advance(now, 0, false).is_some());
+    }
+    #[test]
+    fn unsorted_ranges_keep_the_frame_limit() {
+        let mut cx = gpui::HeadlessAppContext::new(gpui_platform::current_text_system());
+        let range = |min, max| FrequencyRange { min, max };
+        let settings = Settings {
+            max_fps: 30,
+            frequency_ranges: vec![range(2000., 22050.), range(20., 1000.)],
+            ..Settings::default()
+        };
+        let mut visualizer = Visualizer::default();
+        let mut render = || {
+            cx.update(|cx| {
+                visualizer.render(&settings, true, &[0.5; 1024], &[], [Hsla::default(); 2], cx);
+            });
+            visualizer.clock.sampled_at
+        };
+        // Far less than a frame at the limit passes in between.
+        assert_eq!(render(), render());
     }
 }

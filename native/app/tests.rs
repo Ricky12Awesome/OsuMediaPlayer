@@ -1127,3 +1127,47 @@ fn zoom_never_leaves_less_room_than_the_smallest_window() {
     p.draw();
     assert_eq!(p.read(|s| s.zoom), 1.1);
 }
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn a_number_field_keeps_its_keys() {
+    let mut p = Player::open(1440., 920.);
+    p.update(|s, _, _| s.panel.visualizer = true);
+    p.press("settings");
+    let state = |s: &Music| {
+        let p = &s.prefs;
+        let switches = (p.muted, p.debug, p.sidebar_hidden, p.caption);
+        (
+            s.current,
+            s.playing,
+            s.popup.is_some(),
+            s.auto_hide,
+            switches,
+        )
+    };
+    p.press("edit-Bars / bumps-0");
+    let before = p.read(state);
+    for key in [
+        "down", "up", "m", "space", "d", "i", "f2", "?", "ctrl-s", "ctrl-e",
+    ] {
+        p.key(key);
+        assert_eq!(p.read(state), before, "{key}");
+        assert!(p.read(|s| s.panel.editing.is_some()), "{key}");
+    }
+    p.key("escape");
+    p.key("m");
+    assert_ne!(p.read(state), before);
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn hiding_the_list_waits_for_a_window_that_can() {
+    let mut p = Player::open(390., 844.);
+    p.key("ctrl-s");
+    assert!(!p.read(|s| s.prefs.sidebar_hidden));
+    p.resize(1440., 920.);
+    p.key("ctrl-s");
+    p.resize(390., 844.);
+    p.key("ctrl-s");
+    assert!(p.read(|s| s.prefs.sidebar_hidden && s.list_shown()));
+}

@@ -47,7 +47,8 @@ const ZOOM_LEVELS: [u16; 17] = [
 
 impl Music {
     pub(super) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
-        if self.edit_key(e, w, cx) || self.shortcut(e, w, cx) {
+        // A field in the settings takes every key that doesn't finish it.
+        if self.edit_key(e, w, cx) || (!self.panel.is_editing(w, cx) && self.shortcut(e, w, cx)) {
             cx.stop_propagation();
             w.prevent_default();
         }

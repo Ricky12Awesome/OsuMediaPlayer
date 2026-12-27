@@ -20,7 +20,7 @@ pub use import::Startup;
 
 use crate::{
     Options,
-    artwork::{self, Theme},
+    artwork::{self, Theme, theme},
     engine::{self, Command, Engine},
     input::TextInput,
     library,

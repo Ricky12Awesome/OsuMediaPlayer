@@ -303,22 +303,10 @@ impl Preferences {
         }
     }
     pub fn title<'a>(&self, song: &'a Song) -> &'a str {
-        if self.title_unicode
-            && let Some(t) = song.title_unicode.as_deref().filter(|s| !s.is_empty())
-        {
-            t
-        } else {
-            &song.title
-        }
+        song.title(self.title_unicode)
     }
     pub fn artist<'a>(&self, song: &'a Song) -> &'a str {
-        if self.artist_unicode
-            && let Some(t) = song.artist_unicode.as_deref().filter(|s| !s.is_empty())
-        {
-            t
-        } else {
-            &song.artist
-        }
+        song.artist(self.artist_unicode)
     }
     pub fn export(&self, visualizer: bool) -> Value {
         if visualizer {
@@ -443,5 +431,30 @@ mod tests {
             CaptionPosition::nearest(0.95, 0.45),
             CaptionPosition::RightCenter
         );
+    }
+    #[test]
+    fn every_saved_choice_of_earlier_releases_loads() {
+        for (key, values) in [
+            (
+                "sort",
+                "title artist added dateAdded dateSubmitted dateRanked lastPlayed duration bpm \
+                 stars collection tags",
+            ),
+            ("repeat", "off one all"),
+            ("discordUnicode", "app on off"),
+            ("blurStyle", "none classic frosted focus directional"),
+            ("direction", "horizontal vertical"),
+            (
+                "captionPosition",
+                "top-left top-center top-right left-center right-center bottom-left \
+                 bottom-center bottom-right",
+            ),
+        ] {
+            for value in values.split_whitespace() {
+                let loaded: Preferences = lenient(&json!({ key: value }));
+                let saved = serde_json::to_value(&loaded).unwrap();
+                assert_eq!(saved[key], value, "{key}");
+            }
+        }
     }
 }

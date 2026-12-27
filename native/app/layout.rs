@@ -39,7 +39,8 @@ impl Music {
     }
     pub(super) fn toggle_list(&mut self) {
         if self.list_shown() {
-            self.prefs.sidebar_hidden = true;
+            // Narrow windows always show it, so this would only surprise later.
+            self.prefs.sidebar_hidden |= !self.narrow();
         } else {
             self.show_list();
         }

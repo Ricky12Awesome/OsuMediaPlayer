@@ -2,11 +2,11 @@ use std::{
     fs::File,
     io::{Cursor, Read},
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
-use gpui::{Hsla, ImageFrame, RenderImage};
+use gpui::{App, Hsla, ImageFrame, RenderImage};
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage, imageops};
 use serde::{Deserialize, Serialize};
 
@@ -87,6 +87,11 @@ pub struct Theme {
 }
 
 impl gpui::Global for Theme {}
+
+/// The theme of the frame being drawn.
+pub fn theme(cx: &App) -> Theme {
+    cx.try_global().copied().unwrap_or_default()
+}
 
 impl Default for Theme {
     fn default() -> Self {
@@ -464,11 +469,19 @@ fn blur_pixels(source: &[u8], width: usize, blur: Blur) -> Vec<u8> {
 fn in_bands(pixels: &mut [u8], width: usize, work: impl Fn(usize, &mut [u8]) + Sync) {
     const THREADS: usize = 4;
     let rows = (pixels.len() / 4 / width).div_ceil(THREADS);
-    std::thread::scope(|scope| {
-        for (index, band) in pixels.chunks_mut(rows * width * 4).enumerate() {
-            let work = &work;
-            scope.spawn(move || work(index * rows, band));
+    let bands = Mutex::new(pixels.chunks_mut(rows * width * 4).enumerate());
+    let next = || bands.lock().unwrap().next();
+    let run = || {
+        while let Some((index, band)) = next() {
+            work(index * rows, band);
         }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..THREADS {
+            // This thread does the work of any that the system refuses to start.
+            let _ = std::thread::Builder::new().spawn_scoped(scope, run);
+        }
+        run();
     });
     // A scope waits by parking, which can use up a wakeup meant for the calling thread.
     std::thread::current().unpark();

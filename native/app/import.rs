@@ -163,6 +163,7 @@ impl Music {
         self.load_error = None;
         self.loading = true;
         self.popup = None;
+        self.panel.color = None;
         if let Ok(index) = result.try_recv() {
             self.finish_import(index, cx);
         }

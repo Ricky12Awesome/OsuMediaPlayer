@@ -13,8 +13,8 @@ pub(super) struct Thumbs {
 }
 
 impl Thumbs {
-    /// More than the rows of a tall window, so visible artwork is never evicted.
-    const CAPACITY: usize = 128;
+    /// How many to keep besides the rows on screen, which are never evicted.
+    const SPARE: usize = 112;
     const CONCURRENT: usize = 4;
 
     fn get(&mut self, hash: &str) -> Option<Option<Arc<RenderImage>>> {
@@ -31,10 +31,11 @@ impl Thumbs {
         &mut self,
         hash: String,
         image: Option<Arc<RenderImage>>,
+        visible: usize,
     ) -> Option<Arc<RenderImage>> {
         self.pending.remove(&hash);
         self.loaded.insert(0, (hash, image));
-        (self.loaded.len() > Self::CAPACITY)
+        (self.loaded.len() > visible + Self::SPARE)
             .then(|| self.loaded.pop()?.1)
             .flatten()
     }
@@ -56,7 +57,8 @@ impl Music {
             cx.spawn(async move |this, cx| {
                 let image = job.await;
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(old) = this.thumbs.finish(hash, image) {
+                    let visible = (this.height() / ROW) as usize;
+                    if let Some(old) = this.thumbs.finish(hash, image, visible) {
                         cx.drop_image(old, None);
                     }
                     cx.notify();
@@ -499,13 +501,15 @@ mod tests {
 
     #[test]
     fn artwork_in_view_outlives_what_scrolled_past() {
+        const VISIBLE: usize = 200;
+        const KEPT: usize = VISIBLE + Thumbs::SPARE;
         let mut thumbs = Thumbs::default();
-        thumbs.finish("current".into(), None);
-        for i in 0..Thumbs::CAPACITY * 2 {
+        thumbs.finish("current".into(), None, VISIBLE);
+        for i in 0..KEPT * 2 {
             assert!(thumbs.get("current").is_some());
-            thumbs.finish(i.to_string(), None);
+            thumbs.finish(i.to_string(), None, VISIBLE);
         }
-        assert_eq!(thumbs.loaded.len(), Thumbs::CAPACITY);
+        assert_eq!(thumbs.loaded.len(), KEPT);
         assert!(thumbs.get("0").is_none());
     }
 
@@ -517,7 +521,7 @@ mod tests {
             assert!(thumbs.begin(hash));
         }
         assert!(!thumbs.begin("e"));
-        thumbs.finish("a".into(), None);
+        thumbs.finish("a".into(), None, 10);
         assert!(thumbs.begin("e"));
     }
 }

@@ -66,19 +66,11 @@ impl Playback {
         Some(Self {
             song_id: song.id.clone(),
             title: activity_text(
-                localized(
-                    &song.title,
-                    song.title_unicode.as_deref(),
-                    unicode.enabled(prefs.title_unicode),
-                ),
+                song.title(unicode.enabled(prefs.title_unicode)),
                 "Unknown title",
             ),
             artist: activity_text(
-                localized(
-                    &song.artist,
-                    song.artist_unicode.as_deref(),
-                    unicode.enabled(prefs.artist_unicode),
-                ),
+                song.artist(unicode.enabled(prefs.artist_unicode)),
                 "Unknown artist",
             ),
             online_id: song
@@ -129,12 +121,6 @@ impl Playback {
         }
         activity
     }
-}
-
-fn localized<'a>(plain: &'a str, unicode: Option<&'a str>, enabled: bool) -> &'a str {
-    unicode
-        .filter(|value| enabled && !value.is_empty())
-        .unwrap_or(plain)
 }
 
 fn activity_text(value: &str, fallback: &str) -> String {

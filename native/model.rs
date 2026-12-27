@@ -47,6 +47,18 @@ impl Song {
         song.search_text.take();
         song
     }
+    pub fn title(&self, unicode: bool) -> &str {
+        localized(&self.title, self.title_unicode.as_deref(), unicode)
+    }
+    pub fn artist(&self, unicode: bool) -> &str {
+        localized(&self.artist, self.artist_unicode.as_deref(), unicode)
+    }
+}
+
+fn localized<'a>(plain: &'a str, unicode: Option<&'a str>, enabled: bool) -> &'a str {
+    unicode
+        .filter(|value| enabled && !value.is_empty())
+        .unwrap_or(plain)
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

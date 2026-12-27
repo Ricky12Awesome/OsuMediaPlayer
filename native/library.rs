@@ -123,6 +123,7 @@ fn file_stamp(path: &Path) -> std::io::Result<[u64; 7]> {
 
 // Change the version whenever Song or Library is stored differently.
 const CACHE: &str = "realm-songs-v3.bin";
+const CACHES: &str = "realm-songs-";
 
 pub fn cache_file(dir: &Path) -> PathBuf {
     dir.join(CACHE)
@@ -147,6 +148,13 @@ fn write_index(dir: &Path, stamp: &Stamp, library: &Library) -> Result<()> {
     bincode::serialize_into(&mut writer, stamp)?;
     bincode::serialize_into(&mut writer, library)?;
     writer.into_inner()?.persist(cache_file(dir))?;
+    // Earlier versions left indexes that nothing else would ever remove.
+    for entry in fs::read_dir(dir)?.flatten() {
+        let name = entry.file_name();
+        if name != CACHE && name.to_string_lossy().starts_with(CACHES) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
     Ok(())
 }
 
@@ -225,6 +233,7 @@ mod tests {
                 ..Song::default()
             })],
         };
+        fs::write(dir.path().join("realm-songs-v2.bin"), b"earlier version")?;
         write_index(dir.path(), &first, &library)?;
         let indexed = read_index(dir.path(), &first).unwrap();
         assert_eq!(indexed.songs[0].id, "cached");

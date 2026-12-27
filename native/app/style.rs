@@ -10,11 +10,6 @@ pub(super) const MONO: &str = if cfg!(target_os = "windows") {
     "DejaVu Sans Mono"
 };
 
-/// The theme of the frame being drawn.
-pub(super) fn theme(cx: &App) -> Theme {
-    cx.try_global().copied().unwrap_or_default()
-}
-
 /// A length in design pixels, which scale with the interface zoom.
 pub(super) fn r(n: f32) -> Rems {
     rems(n / 16.)

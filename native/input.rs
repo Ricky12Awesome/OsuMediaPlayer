@@ -1,6 +1,6 @@
 // Adapted from Zed Industries' GPUI examples/input.rs (Apache-2.0).
 // See assets/GPUI-LICENSE. Single-line, horizontally scrolling search fields.
-use crate::artwork::Theme;
+use crate::artwork::theme;
 use std::ops::Range;
 
 use gpui::{
@@ -461,10 +461,6 @@ impl EntityInputHandler for TextInput {
 fn single_line(text: &str) -> String {
     let text = text.trim_matches(['\r', '\n']);
     text.replace("\r\n", " ").replace(['\r', '\n'], " ")
-}
-
-fn theme(cx: &App) -> Theme {
-    cx.try_global().copied().unwrap_or_default()
 }
 
 struct TextElement {

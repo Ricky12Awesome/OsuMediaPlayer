@@ -254,7 +254,8 @@ impl Settings {
             }
             range.min = range.min.clamp(20.0, 22050.0);
             range.max = range.max.clamp(20.0, 22050.0);
-            range.min < range.max
+            // The sliders keep the ends of a range this far apart.
+            range.max - range.min >= 1.0
         });
         self.frequency_ranges
             .sort_by(|a, b| a.min.total_cmp(&b.min));
@@ -317,6 +318,10 @@ mod tests {
                 FrequencyRange {
                     min: 200.0,
                     max: 100.0,
+                },
+                FrequencyRange {
+                    min: 300.0,
+                    max: 300.5,
                 },
             ],
             ..Settings::default()
