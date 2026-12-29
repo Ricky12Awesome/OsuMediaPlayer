@@ -1,14 +1,20 @@
 mod clipboard;
 
 use crate::{
-    model::{Song, media_path},
+    model::{Asset, Song, Video, media_path},
     player::probe,
 };
 use std::{fs, path::Path};
 
 pub use clipboard::copy_media;
 
-pub fn rows(song: &Song, root: &Path) -> Vec<(String, String)> {
+/// Describes a song with the background and the video that are shown for it.
+pub fn rows(
+    song: &Song,
+    background: Option<&Asset>,
+    video: Option<&Video>,
+    root: &Path,
+) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     let mut add = |label: &str, value: Option<String>| {
         let value = value.filter(|value| !value.is_empty());
@@ -22,21 +28,17 @@ pub fn rows(song: &Song, root: &Path) -> Vec<(String, String)> {
     add("artist unicode", song.artist_unicode.clone());
     add("tags", Some(song.tags.join(" ")));
 
-    for (kind, name, hash) in [
-        ("audio", &song.audio_name, Some(&song.audio_hash)),
-        (
-            "background",
-            &song.background_name,
-            song.background_hash.as_ref(),
-        ),
-        ("video", &song.video_name, song.video_hash.as_ref()),
+    for (kind, asset) in [
+        ("audio", Some(&song.audio)),
+        ("background", background),
+        ("video", video.map(|video| &video.file)),
     ] {
-        let file = hash.and_then(|hash| {
-            let path = media_path(root, hash)?;
+        let file = asset.and_then(|asset| {
+            let path = media_path(root, &asset.hash)?;
             let metadata = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?;
-            Some((hash, path, metadata.len()))
+            Some((asset, path, metadata.len()))
         });
-        let Some((hash, path, bytes)) = file else {
+        let Some((Asset { name, hash }, path, bytes)) = file else {
             if kind == "audio" {
                 // Every song needs audio, so list what is missing.
                 for detail in ["name", "path", "hash", "file size", "duration"] {
@@ -143,10 +145,14 @@ mod tests {
             title: "Example".into(),
             title_unicode: Some(String::new()),
             tags: vec!["one".into(), "two".into()],
-            background_hash: Some("a".repeat(64)),
             ..Song::default()
         };
-        let rows = rows(&song, Path::new("tests/environment"));
+        let background = Asset {
+            name: "missing.png".into(),
+            hash: "a".repeat(64),
+        };
+        let root = Path::new("tests/environment");
+        let rows = rows(&song, Some(&background), None, root);
         let rows: Vec<_> = rows.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(
             rows,

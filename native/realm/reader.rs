@@ -1,6 +1,6 @@
 use super::Progress;
 use crate::{
-    model::{BeatmapSearchData, Library, RealmOrder, Song, media_path, valid_hash},
+    model::{Asset, Library, Map, RealmOrder, Song, Video, media_path, valid_hash},
     query::{norm, sort_key},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -60,19 +60,13 @@ struct Set {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
-struct Asset {
-    name: String,
-    hash: String,
-}
-
-#[derive(Deserialize)]
 #[cfg_attr(test, derive(Default, serde::Serialize))]
 struct Beatmap<'a> {
     set: i64,
     hash: &'a str,
     md5: &'a str,
     online_md5: &'a str,
+    name: &'a str,
     title: &'a str,
     title_unicode: &'a str,
     artist: &'a str,
@@ -250,8 +244,7 @@ impl<'a> Reader<'a> {
                     .unwrap_or_else(|| "Unknown artist".into()),
                 artist_unicode,
                 source: map.source.into(),
-                audio_hash: audio.hash.clone(),
-                audio_name: audio.name.clone(),
+                audio: audio.clone(),
                 online_id: (set.online_id > 0).then_some(set.online_id),
                 bpm: map.bpm,
                 realm_order: RealmOrder {
@@ -267,31 +260,33 @@ impl<'a> Reader<'a> {
         // A published batch may still be visible while we group another difficulty.
         let song = Song::edit(&mut self.songs[index]);
         // Some difficulties do not name the set's video. Until one does, show the likeliest
-        // file, because only a difficulty that names it knows its offset.
-        if (first || self.guessed_videos.contains(&index))
+        // file, because only a difficulty that names it knows its offset. A set with several
+        // videos can have another one for each difficulty.
+        let unnamed = first || self.guessed_videos.contains(&index);
+        let mut video = None;
+        if (unnamed || set.videos.len() > 1)
             && let Some(guess) = set.fallback_video(dir)
         {
-            let named = media_path(self.root, &hash)
+            video = media_path(self.root, &hash)
                 .and_then(|path| read_event(&path))
-                .and_then(|(name, offset)| Some((set.asset(dir, &name)?, offset)))
-                .filter(|(asset, _)| is_video(&asset.name));
-            if named.is_some() {
+                .and_then(|(name, offset)| {
+                    let file = set.asset(dir, &name)?.clone();
+                    Some(Video { file, offset })
+                })
+                .filter(|video| is_video(&video.file.name));
+            if unnamed && video.is_some() {
                 self.guessed_videos.remove(&index);
-            } else {
+                song.video.clone_from(&video);
+            } else if first {
                 self.guessed_videos.insert(index);
-            }
-            if first || named.is_some() {
-                let (video, offset) = named.unwrap_or((guess, 0.0));
-                song.video_hash = Some(video.hash.clone());
-                song.video_name.clone_from(&video.name);
-                song.video_offset = offset;
+                song.video = Some(Video {
+                    file: guess.clone(),
+                    offset: 0.0,
+                });
             }
         }
-        if song.background_hash.is_none()
-            && let Some(asset) = background
-        {
-            song.background_hash = Some(asset.hash.clone());
-            song.background_name.clone_from(&asset.name);
+        if song.background.is_none() {
+            song.background = background.cloned();
         }
         let user_tags: Vec<_> = map
             .user_tags
@@ -330,7 +325,21 @@ impl<'a> Reader<'a> {
         song.date_ranked_at = song.date_ranked_at.max(set.ranked);
         song.last_played_at = song.last_played_at.max(map.played);
         song.difficulty_count += 1;
-        song.beatmap_search.push(BeatmapSearchData {
+        song.maps.push(Map {
+            hash: [map.md5, map.hash]
+                .into_iter()
+                .find(|hash| !hash.is_empty())
+                .unwrap_or_default()
+                .to_ascii_lowercase(),
+            name: map.name.into(),
+            stars: map.stars,
+            background: background
+                .filter(|asset| {
+                    let shared = song.background.as_ref();
+                    shared.is_some_and(|shared| shared.hash != asset.hash)
+                })
+                .cloned(),
+            video: video.filter(|video| song.video.as_ref() != Some(video)),
             duration: map.duration,
             bpm: map.bpm,
             last_played_at: map.played,
@@ -420,6 +429,7 @@ pub(super) fn read(
         for names in [&mut song.tags, &mut song.collections] {
             names.sort_by_cached_key(|name| sort_key(name).into_owned());
         }
+        song.maps.sort_by(|a, b| a.stars.total_cmp(&b.stars));
     }
     Ok(Library {
         songs: reader.songs,
@@ -641,8 +651,18 @@ mod tests {
             };
             feed(&mut reader, MAP, &map)?;
             let song = &reader.songs[0];
-            assert_eq!((song.video_name.as_str(), song.video_offset), expected);
+            let video = song.video.as_ref().unwrap();
+            assert_eq!((video.file.name.as_str(), video.offset), expected);
         }
+        // Only the difficulty with another video than the song's has to keep it.
+        let own = reader.songs[0].maps.iter().map(|map| {
+            let video = map.video.as_ref()?;
+            Some((video.file.name.as_str(), video.offset))
+        });
+        assert_eq!(
+            own.collect::<Vec<_>>(),
+            [None, None, Some(("other.mp4", 9.0))]
+        );
         Ok(())
     }
 

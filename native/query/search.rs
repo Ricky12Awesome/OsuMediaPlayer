@@ -1,5 +1,5 @@
 use super::norm;
-use crate::model::{BeatmapSearchData, Song};
+use crate::model::{Map, SearchText, Song};
 use chrono::{DateTime, Duration, Months, NaiveDate, Utc};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -10,7 +10,7 @@ type Filter<T> = Box<dyn Fn(&T) -> bool>;
 pub(super) struct Search {
     terms: Vec<String>,
     songs: Vec<Filter<Song>>,
-    maps: Vec<Filter<BeatmapSearchData>>,
+    maps: Vec<Filter<Map>>,
 }
 
 #[derive(Clone, Copy)]
@@ -204,6 +204,19 @@ impl Search {
                     }));
                 }
             }
+            "diff" | "difficulty" if op.equality() && !value.is_empty() => {
+                let expected = norm(value).into_owned();
+                self.maps.push(Box::new(move |map| {
+                    norm(&map.name).contains(&expected) != negate
+                }));
+            }
+            "star" | "stars" | "sr" => {
+                let expected = number(value)?;
+                // Compare what the map list shows, which is rounded.
+                self.maps.push(Box::new(move |map| {
+                    op.test((map.stars * 100.).round() / 100., expected)
+                }));
+            }
             "unplayed" if value.is_empty() => {
                 self.maps.push(Box::new(|map| map.last_played_at == 0))
             }
@@ -279,15 +292,30 @@ impl Search {
     }
 
     pub(super) fn matches(&self, song: &Song) -> bool {
-        self.terms
+        self.songs.iter().all(|filter| filter(song))
+            && (self.terms.is_empty() && self.maps.is_empty() || self.maps(song).next().is_some())
+    }
+
+    /// The positions of the maps that match everything the song itself doesn't.
+    pub(super) fn maps<'a>(&'a self, song: &'a Song) -> impl Iterator<Item = usize> + 'a {
+        let text = song.search_text.get_or_init(|| SearchText {
+            song: text(song),
+            maps: song
+                .maps
+                .iter()
+                .map(|map| norm(&map.name).into_owned())
+                .collect(),
+        });
+        let named: Vec<_> = self
+            .terms
             .iter()
-            .all(|term| song.search_text.get_or_init(|| text(song)).contains(term))
-            && self.songs.iter().all(|filter| filter(song))
-            && (self.maps.is_empty()
-                || song
-                    .beatmap_search
-                    .iter()
-                    .any(|map| self.maps.iter().all(|filter| filter(map))))
+            .filter(|term| !text.song.contains(*term))
+            .collect();
+        let matches = move |&at: &usize| {
+            named.iter().all(|term| text.maps[at].contains(*term))
+                && self.maps.iter().all(|filter| filter(&song.maps[at]))
+        };
+        (0..song.maps.len()).filter(matches)
     }
 }
 

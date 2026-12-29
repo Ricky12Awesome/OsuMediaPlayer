@@ -35,6 +35,7 @@ const schema: Realm.ObjectSchema[] = [
     primaryKey: "ID",
     properties: {
       ID: "uuid",
+      DifficultyName: "string?",
       Metadata: "BeatmapMetadata",
       BeatmapSet: "BeatmapSet",
       Status: "int",

@@ -10,13 +10,20 @@ import { hashedFilePath } from "./lazer-path.ts";
 import { scratchDirectory } from "./scratch-directory.ts";
 
 export type FixtureAsset = { filename: string; hash: string };
+export type FixtureMap = {
+  name: string;
+  stars: number;
+  file: FixtureAsset;
+  /** Set when it is not the song's. */
+  background?: FixtureAsset;
+};
 export type FixtureSong = {
   title: string;
   color: string;
   audio: FixtureAsset;
   background?: FixtureAsset;
   video?: FixtureAsset;
-  beatmap: FixtureAsset;
+  maps: FixtureMap[];
 };
 
 const cases = [
@@ -112,59 +119,91 @@ async function generateSongs(): Promise<FixtureSong[]> {
       audio: await storeAsset(`${prefix}/audio.${item.audio}`, audio),
       background: await storeAsset(`${prefix}/background.png`, background),
       video: await storeAsset(`${prefix}/video.${item.video}`, video),
-      beatmap: await storeAsset(
-        `${prefix}/map.osu`,
-        `osu file format v14\n\n[General]\nAudioFilename: audio.${item.audio}\n\n[Events]\nVideo,0,"video.${item.video}"\n`,
-      ),
+      maps: [
+        {
+          name: "Normal",
+          stars: 2 + index,
+          file: await storeAsset(
+            `${prefix}/map.osu`,
+            `osu file format v14\n\n[General]\nAudioFilename: audio.${item.audio}\n\n[Events]\nVideo,0,"video.${item.video}"\n`,
+          ),
+        },
+      ],
     });
   }
+
+  // One set has several difficulties. The hardest has artwork of its own.
+  const [coral, , azure] = songs;
+  const [{ file }] = azure.maps;
+  azure.maps = [
+    {
+      name: "Insane",
+      stars: 6,
+      file,
+      background: { ...coral.background!, filename: "set-3/insane.png" },
+    },
+    { name: "Hard", stars: 4, file },
+    { name: "Easy", stars: 2, file },
+  ];
 
   // A fourth song covers a valid map with audio but no optional art or video.
   songs.push({
     title: "Quiet Sky",
     color: "none",
     audio: { ...songs[0].audio, filename: "set-4/audio.mp3" },
-    beatmap: await storeAsset(
-      "set-4/map.osu",
-      "osu file format v14\n\n[General]\nAudioFilename: audio.mp3\n",
-    ),
+    maps: [
+      {
+        name: "Normal",
+        stars: 5,
+        file: await storeAsset(
+          "set-4/map.osu",
+          "osu file format v14\n\n[General]\nAudioFilename: audio.mp3\n",
+        ),
+      },
+    ],
   });
   return songs;
 }
 
 function beatmapSet(song: FixtureSong, index: number): object {
   const added = new Date(Date.UTC(2025, 0, index + 1));
+  const files = [song.audio, song.background, song.video];
+  for (const map of song.maps) files.push(map.file, map.background);
   return {
     ID: new Realm.BSON.UUID(),
     OnlineID: 900001 + index,
     DateAdded: added,
     DeletePending: false,
-    Files: [song.audio, song.background, song.video, song.beatmap]
+    Files: [...new Set(files)]
       .filter((asset) => asset !== undefined)
       .map(({ filename, hash }) => ({
         Filename: filename,
         File: { Hash: hash },
       })),
-    Beatmaps: [
-      {
+    Beatmaps: song.maps.map(({ name, stars, file, background }) => {
+      const art = background ?? song.background;
+      return {
         ID: new Realm.BSON.UUID(),
-        Hash: song.beatmap.hash,
-        MD5Hash: createHash("md5").update(song.title).digest("hex"),
+        DifficultyName: name,
+        Hash: file.hash,
+        MD5Hash: createHash("md5")
+          .update(`${song.title} ${name}`)
+          .digest("hex"),
         Status: 0,
         OnlineID: 900001 + index,
         Length: 10000,
         BPM: 110 + index * 20,
-        StarRating: 2 + index,
+        StarRating: stars,
         LastLocalUpdate: added,
         Metadata: {
           Title: song.title,
           Artist: "Fixture Artist",
           AudioFile: basename(song.audio.filename),
-          BackgroundFile: song.background && basename(song.background.filename),
+          BackgroundFile: art && basename(art.filename),
           Tags: `fixture ${song.color}`,
         },
-      },
-    ],
+      };
+    }),
   };
 }
 

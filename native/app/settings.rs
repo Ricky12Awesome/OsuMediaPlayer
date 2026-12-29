@@ -504,6 +504,7 @@ impl Music {
                     |s, left, _, cx| s.set(cx, |p| p.list_left = left),
                 ),
             ))
+            .child(self.toggle_setting("Maps under the song list", p.maps, |p, v| p.maps = v, cx))
             .child(setting(
                 placement("Playback controls", !self.narrow()),
                 segmented(

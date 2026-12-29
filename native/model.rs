@@ -19,10 +19,9 @@ pub struct Song {
     pub stars: f64,
     pub realm_order: RealmOrder,
     pub difficulty_count: usize,
-    pub audio_hash: String,
-    pub background_hash: Option<String>,
-    pub video_hash: Option<String>,
-    pub video_offset: f64,
+    pub audio: Asset,
+    pub background: Option<Asset>,
+    pub video: Option<Video>,
     pub online_id: Option<i64>,
     pub md5_hash: Option<String>,
     pub added_at: i64,
@@ -30,13 +29,31 @@ pub struct Song {
     pub date_submitted_at: i64,
     pub date_ranked_at: i64,
     pub last_played_at: i64,
-    pub beatmap_search: Vec<BeatmapSearchData>,
-    pub audio_name: String,
-    pub background_name: String,
-    pub video_name: String,
+    /// The song's difficulties, easiest first.
+    pub maps: Vec<Map>,
     // Normalized by the first search that needs it.
     #[serde(skip)]
-    pub search_text: OnceLock<String>,
+    pub search_text: OnceLock<SearchText>,
+}
+
+/// A stored file and the name it has in its beatmap set.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Asset {
+    pub name: String,
+    pub hash: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Video {
+    pub file: Asset,
+    pub offset: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct SearchText {
+    pub song: String,
+    /// The name of each map, in the order of the maps.
+    pub maps: Vec<String>,
 }
 
 impl Song {
@@ -62,7 +79,14 @@ fn localized<'a>(plain: &'a str, unicode: Option<&'a str>, enabled: bool) -> &'a
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct BeatmapSearchData {
+pub struct Map {
+    /// The MD5 hash of its file, by which the preferences remember it.
+    pub hash: String,
+    pub name: String,
+    pub stars: f64,
+    /// Its own background and video, where they are not the song's.
+    pub background: Option<Asset>,
+    pub video: Option<Video>,
     pub duration: f64,
     pub bpm: f64,
     pub last_played_at: i64,

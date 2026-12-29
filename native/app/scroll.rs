@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) enum ScrollTarget {
     Library,
+    Maps,
     Settings(usize),
     Shortcuts,
     Facets,
@@ -14,6 +15,7 @@ impl Music {
         match target {
             ScrollTarget::Shortcuts => self.shortcuts_scroll.clone(),
             ScrollTarget::Library => self.scroll.0.borrow().base_handle.clone(),
+            ScrollTarget::Maps => self.maps.scroll.0.borrow().base_handle.clone(),
             ScrollTarget::Facets => self.facets.scroll.0.borrow().base_handle.clone(),
             ScrollTarget::Settings(i) => self.panel.scroll[i].clone(),
         }

@@ -5,6 +5,7 @@ mod import;
 mod interaction;
 mod layout;
 mod list;
+mod maps;
 mod menus;
 mod motion;
 mod playback;
@@ -70,6 +71,7 @@ enum Drag {
     Scrollbar(ScrollTarget, Pixels),
     List,
     Settings,
+    Maps(Bounds<Pixels>),
     Caption {
         start: Point<Pixels>,
         offset: Option<Point<Pixels>>,
@@ -88,6 +90,7 @@ pub struct Music {
     shortcuts_scroll: ScrollHandle,
     cache_bytes: u64,
     scroll: UniformListScrollHandle,
+    maps: maps::Maps,
     anchor: Rc<Cell<Bounds<Pixels>>>,
     popup: Option<Popup>,
     submenu: Option<menus::Submenu>,
@@ -269,6 +272,7 @@ impl Music {
             shortcuts_scroll: Default::default(),
             cache_bytes: 0,
             scroll: Default::default(),
+            maps: Default::default(),
             anchor: Default::default(),
             popup: None,
             submenu: None,
@@ -452,7 +456,7 @@ impl Music {
             if !self.started
                 && self.engine.is_some()
                 && self.prefs.videos
-                && self.songs[index].video_hash.is_some()
+                && self.prefs.video(&self.songs[index]).is_some()
             {
                 self.start(index, 0., true, cx);
             }

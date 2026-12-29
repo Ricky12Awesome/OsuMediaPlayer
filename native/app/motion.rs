@@ -306,6 +306,7 @@ impl Caption {
 pub(super) struct Layout {
     pub caption: Caption,
     pub list: Reveal,
+    pub maps: Reveal,
     pub settings: Reveal,
     pub transport: Reveal,
     seek: Transition,
@@ -323,6 +324,7 @@ impl Music {
         let m = &mut self.motion;
         m.caption.update(self.drag, w, cx);
         m.list.update(list, true, w, cx);
+        m.maps.update(!self.prefs.maps_hidden, true, w, cx);
         m.settings.update(self.prefs.settings_open, true, w, cx);
         m.transport.update(!self.hidden, false, w, cx);
         m.tooltip = m

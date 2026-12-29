@@ -1,6 +1,6 @@
-use super::{Query, collection_facets, query, search::Search, sort_key, tag_facets};
+use super::{Query, collection_facets, maps, query, search::Search, sort_key, tag_facets};
 use crate::{
-    model::{BeatmapSearchData, RealmOrder, Song},
+    model::{Map, RealmOrder, Song},
     prefs::Sort,
 };
 use chrono::{DateTime, Utc};
@@ -15,6 +15,7 @@ fn terms_and_text_operators_use_normalized_metadata() {
         source: "Game Series".into(),
         tags: vec!["J-Pop".into(), "status=invalid".into()],
         collections: vec!["Playlist".into()],
+        maps: vec![Map::default()],
         ..Song::default()
     };
     let now = Utc::now();
@@ -37,20 +38,20 @@ fn difficulty_filters_share_one_beatmap() {
         bpm: 180.0,
         duration: 150.0,
         tags: vec!["mapper".into()],
-        beatmap_search: vec![
-            BeatmapSearchData {
+        maps: vec![
+            Map {
                 bpm: 180.0,
                 duration: 150.0,
                 status: 1,
                 user_tags: vec!["Meta/Ｃustom Skin".into()],
-                ..BeatmapSearchData::default()
+                ..Map::default()
             },
-            BeatmapSearchData {
+            Map {
                 bpm: 200.0,
                 duration: 315.0,
                 last_played_at: 1,
                 status: 4,
-                ..BeatmapSearchData::default()
+                ..Map::default()
             },
         ],
         ..Song::default()
@@ -75,6 +76,44 @@ fn difficulty_filters_share_one_beatmap() {
     }
 }
 
+#[test]
+fn searches_find_maps_by_name_within_a_song() {
+    let map = |name: &str, stars| Map {
+        name: name.into(),
+        stars,
+        ..Map::default()
+    };
+    let song = Song {
+        title: "Night Drive".into(),
+        maps: vec![
+            map("Hard", 3.2),
+            map("Ｍapper's Insane", 4.996),
+            map("Insane", 5.0),
+        ],
+        ..Song::default()
+    };
+    let now = Utc::now();
+    for (input, expected) in [
+        ("night", &[0, 1, 2][..]),
+        ("INSANE", &[1, 2]),
+        ("night insane mapper", &[1]),
+        (r#""mapper's insane""#, &[1]),
+        ("diff=insane", &[1, 2]),
+        ("difficulty!=insane", &[0]),
+        // What the list shows as 5.00 counts as 5.
+        ("stars=5", &[1, 2]),
+        ("sr<5 star>3", &[0]),
+    ] {
+        assert!(Search::parse(input, now).matches(&song), "{input}");
+        assert_eq!(maps(&song, input), expected, "{input}");
+    }
+    // One map has to match all of it. A song that is shown anyway lists every map.
+    for input in ["hard insane", "hard stars>4", "diff=night", "stars>easy"] {
+        assert!(!Search::parse(input, now).matches(&song), "{input}");
+        assert_eq!(maps(&song, input), [0, 1, 2], "{input}");
+    }
+}
+
 fn time(value: &str) -> DateTime<Utc> {
     value.parse().unwrap()
 }
@@ -84,9 +123,9 @@ fn date_ranges_and_elapsed_calendar_units() {
     let now = time("2024-03-31T12:00:00Z");
     let song = Song {
         date_submitted_at: time("2024-02-29T12:00:00Z").timestamp_millis(),
-        beatmap_search: vec![BeatmapSearchData {
+        maps: vec![Map {
             last_played_at: time("2024-02-29T12:00:00Z").timestamp_millis(),
-            ..BeatmapSearchData::default()
+            ..Map::default()
         }],
         ..Song::default()
     };
@@ -106,7 +145,7 @@ fn date_ranges_and_elapsed_calendar_units() {
         assert!(!Search::parse(input, now).matches(&song), "{input}");
     }
     let never_played = Song {
-        beatmap_search: vec![BeatmapSearchData::default()],
+        maps: vec![Map::default()],
         ..Song::default()
     };
     assert!(Search::parse("lastplayed>1y", now).matches(&never_played));
@@ -153,14 +192,14 @@ fn filters_sorts_and_facets_use_the_stored_values() {
         date_added_at: added,
         tags: tags.iter().map(|&tag| tag.into()).collect(),
         collections: vec![collection.into()],
-        beatmap_search: vec![
-            BeatmapSearchData {
+        maps: vec![
+            Map {
                 duration: added as f64,
-                ..BeatmapSearchData::default()
+                ..Map::default()
             },
-            BeatmapSearchData {
+            Map {
                 duration: 500.0,
-                ..BeatmapSearchData::default()
+                ..Map::default()
             },
         ],
         ..Song::default()
@@ -231,6 +270,7 @@ fn collections_keep_their_order_and_include_empty_ones() {
 fn searches_see_changes_to_a_song_they_already_searched() {
     let mut song = std::sync::Arc::new(Song {
         title: "First".into(),
+        maps: vec![Map::default()],
         ..Song::default()
     });
     let options = Query {

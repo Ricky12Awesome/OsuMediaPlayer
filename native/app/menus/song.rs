@@ -51,27 +51,24 @@ impl Music {
                 .filter(|value| !value.is_empty())
                 .map(|value| Target::Text(value.clone()))
         };
+        let video = self.prefs.video(song).map(|video| &video.file);
         let files = [
-            (
-                ["Audio", "Audio path"],
-                Some(&song.audio_hash),
-                &song.audio_name,
-            ),
+            (["Audio", "Audio path"], Some(&song.audio)),
             (
                 ["Background", "Background path"],
-                song.background_hash.as_ref(),
-                &song.background_name,
+                self.prefs.background(song),
             ),
-            (
-                ["Video", "Video path"],
-                song.video_hash.as_ref(),
-                &song.video_name,
-            ),
+            (["Video", "Video path"], video),
         ]
-        .map(|(labels, hash, name)| {
-            let path = hash.and_then(|hash| media_path(&self.root, hash));
-            (labels, path, name.clone())
+        .map(|(labels, asset)| {
+            let path = asset.and_then(|asset| media_path(&self.root, &asset.hash));
+            let name = asset.map(|asset| asset.name.clone()).unwrap_or_default();
+            (labels, path, name)
         });
+        let md5 = match self.prefs.picked(song) {
+            Some(map) => Some(&map.hash),
+            None => song.md5_hash.as_ref(),
+        };
         match submenu {
             Submenu::Copy => vec![
                 vec![
@@ -95,7 +92,7 @@ impl Music {
                         "Online ID",
                         song.online_id.map(|id| Target::Text(id.to_string())),
                     ),
-                    ("MD5 hash", text(song.md5_hash.as_ref())),
+                    ("MD5 hash", text(md5)),
                 ],
             ],
             Submenu::Open => {

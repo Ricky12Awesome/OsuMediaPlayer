@@ -273,6 +273,7 @@ impl Render for Music {
         let t = self.theme();
         cx.set_global(t);
         self.update_motion(w, cx);
+        self.update_maps();
         let player = if self.stacked() {
             self.above(w, cx)
         } else {

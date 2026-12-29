@@ -86,7 +86,8 @@ impl Music {
         self.hero_task = None;
         let Some(path) = self
             .song()
-            .and_then(|s| media_path(&self.root, s.background_hash.as_deref()?))
+            .and_then(|song| self.prefs.background(song))
+            .and_then(|asset| media_path(&self.root, &asset.hash))
         else {
             if let Some(old) = self.hero.take() {
                 cx.drop_image(old, None);
@@ -125,11 +126,15 @@ impl Music {
         let Some(song) = self.song().cloned() else {
             return;
         };
+        let background = self.prefs.background(&song).cloned();
+        let video = self.prefs.video(&song).cloned();
         let root = self.root.clone();
         self.debug.task = Some(cx.spawn(async move |this, cx| {
             let rows = cx
                 .background_executor()
-                .spawn(async move { crate::debug::rows(&song, &root) })
+                .spawn(async move {
+                    crate::debug::rows(&song, background.as_ref(), video.as_ref(), &root)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.debug.rows = rows;
