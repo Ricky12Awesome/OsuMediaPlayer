@@ -13,6 +13,9 @@ permissions:
 concurrency:
   group: release-${{ github.repository }}
   cancel-in-progress: false
+  # By default a newer push cancels the waiting run. If that run bumps the
+  # version, the next one sees no change and the release never happens.
+  queue: max
 
 jobs:
   test:
@@ -33,7 +36,16 @@ jobs:
         run: npm ci
 
       - name: Install Rust
+        id: rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check formatting and types
+        run: |
+          npm run format
+          git diff --exit-code
+          npm run typecheck
 
       - name: Install native build and test dependencies
         run: |
@@ -44,11 +56,24 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libdbus-1-dev
           sudo apt-get install -y ffmpeg mpv libmpv2 libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
 
-      - name: Generate the synthetic media fixture
-        run: npm run test:environment
+      # Compiling GPUI and Realm Core takes most of this job. There is no partial
+      # match, because leftovers from older dependencies would pile up in target.
+      - name: Cache compiled dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: test-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'build.rs', 'native/realm/CMakeLists.txt') }}
+
+      - name: Generate the synthetic media fixture and test the scripts
+        run: npm run test:scripts
 
       - name: Run native tests with software Vulkan
         env:
+          CARGO_INCREMENTAL: "0"
           WGPU_BACKEND: vulkan
           XDG_RUNTIME_DIR: ${{ runner.temp }}
         run: |

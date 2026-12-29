@@ -5,7 +5,7 @@ mod video;
 
 use analysis::Analysis;
 use anyhow::Result;
-use ffi::{Api, Mpv, PlaybackEvent, flag, number};
+use ffi::{Mpv, PlaybackEvent, flag, number};
 use gpui::RenderImage;
 use std::{
     path::{Path, PathBuf},
@@ -14,17 +14,40 @@ use std::{
 use video::Video;
 pub(crate) use video::VideoView;
 
+/// A problem to show the user.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaybackError {
+    pub message: String,
+    /// The song can't play. Without its video or visualizer it still does.
+    pub fatal: bool,
+}
+
+impl PlaybackError {
+    fn fatal(message: String) -> Self {
+        Self {
+            message,
+            fatal: true,
+        }
+    }
+
+    /// Replaces an unread error, unless that one explains why the song stopped.
+    pub fn report(self, slot: &mut Option<Self>) {
+        if !slot.as_ref().is_some_and(|unread| unread.fatal) {
+            *slot = Some(self);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
     pub position: f64,
     pub duration: f64,
     pub paused: bool,
     pub ended: bool,
-    pub error: Option<String>,
+    pub error: Option<PlaybackError>,
 }
 
 pub struct Player {
-    api: Arc<Api>,
     muted: bool,
     // Release the visualizer's temporary audio before any device shutdown can stall.
     analysis: Option<Analysis>,
@@ -32,62 +55,69 @@ pub struct Player {
     video: Option<Video>,
     analysis_source: Option<PathBuf>,
     volume: f64,
-    speed: f64,
-    preserve_pitch: bool,
     position: f64,
     duration: f64,
     paused: bool,
     loaded: bool,
     eof: bool,
-    requested_seek: Option<f64>,
-    error: Option<String>,
+    // `position` is a seek target that mpv hasn't been told about.
+    seeking: bool,
+    error: Option<PlaybackError>,
 }
 
 impl Player {
-    pub fn new(muted: bool) -> Result<Self> {
-        Ok(Self {
-            api: Api::load()?,
+    pub fn new(muted: bool) -> Self {
+        Self {
+            // Report a missing library now instead of with the first song.
+            error: ffi::Api::load()
+                .err()
+                .map(|error| PlaybackError::fatal(format!("{error:#}"))),
+            ..Self::stopped(muted, 1.0)
+        }
+    }
+
+    fn stopped(muted: bool, volume: f64) -> Self {
+        Self {
             muted,
             analysis: None,
             audio: None,
             video: None,
             analysis_source: None,
-            volume: 1.0,
-            speed: 1.0,
-            preserve_pitch: true,
+            volume,
             position: 0.0,
             duration: 0.0,
             paused: true,
             loaded: false,
             eof: false,
-            requested_seek: None,
+            seeking: false,
             error: None,
-        })
+        }
     }
 
-    /// A positive video offset delays video relative to audio.
-    #[cfg(test)]
+    /// A positive video offset delays video relative to audio. The next tick reports a failure.
     pub fn load(
         &mut self,
         audio: &Path,
         video: Option<&Path>,
         offset: f64,
         start: f64,
-    ) -> Result<()> {
-        self.load_paused(audio, video, offset, start, false)
+        paused: bool,
+    ) {
+        self.stop();
+        match self.open(audio, start, paused) {
+            Ok(mpv) => {
+                self.audio = Some(mpv);
+                self.position = start.max(0.0);
+                self.paused = paused;
+                self.analysis_source = Some(audio.to_path_buf());
+                self.set_video(video, offset);
+            }
+            Err(error) => self.error = Some(PlaybackError::fatal(format!("{error:#}"))),
+        }
     }
 
-    pub fn load_paused(
-        &mut self,
-        audio: &Path,
-        video: Option<&Path>,
-        offset: f64,
-        start: f64,
-        paused: bool,
-    ) -> Result<()> {
-        self.stop();
+    fn open(&self, audio: &Path, start: f64, paused: bool) -> Result<Mpv> {
         anyhow::ensure!(start.is_finite(), "Invalid audio start time");
-        let start = start.max(0.0);
         let mut options = vec![
             (c"vid", c"no"),
             (c"keep-open", c"yes"),
@@ -97,49 +127,53 @@ impl Player {
         if self.muted {
             options.extend([(c"ao", c"null"), (c"ao-null-buffer", c"0.025")]);
         }
-        let mpv = Mpv::new(self.api.clone(), &options)?;
+        let mpv = Mpv::new(&options)?;
         mpv.set(c"volume", &number(self.volume * 100.0))?;
-        mpv.set(c"speed", &number(self.speed))?;
-        mpv.set(c"audio-pitch-correction", flag(self.preserve_pitch))?;
-        mpv.load(audio, start)?;
+        mpv.load(audio, start.max(0.0))?;
         mpv.set(c"pause", flag(paused))?;
-        self.audio = Some(mpv);
-        self.position = start;
-        self.set_video(video, offset);
-        self.paused = paused;
-        self.analysis_source = Some(audio.to_path_buf());
-        Ok(())
+        Ok(mpv)
+    }
+
+    /// Records a problem that leaves the song playing.
+    fn warn(&mut self, message: String) {
+        PlaybackError {
+            message,
+            fatal: false,
+        }
+        .report(&mut self.error);
+    }
+
+    /// mpv refused to pause, resume or seek. A paused song has to load again to play.
+    fn lost_control(&mut self, error: anyhow::Error) {
+        PlaybackError {
+            message: format!("Audio control: {error:#}"),
+            fatal: self.paused,
+        }
+        .report(&mut self.error);
     }
 
     pub fn set_video(&mut self, video: Option<&Path>, offset: f64) {
-        self.video = video.and_then(|path| {
-            if !offset.is_finite() {
-                self.error = Some("Video setup: invalid offset".into());
-                return None;
-            }
-            match Video::new(self.api.clone(), path, offset, self.position, self.speed) {
-                Ok(video) => Some(video),
-                Err(error) => {
-                    self.error = Some(format!("Video setup: {error:#}"));
-                    None
-                }
-            }
-        });
+        self.video = None;
+        let Some(path) = video.filter(|_| self.audio.is_some()) else {
+            return;
+        };
+        match Video::new(path, offset, self.position) {
+            Ok(video) => self.video = Some(video),
+            Err(error) => self.warn(format!("Video setup: {error:#}")),
+        }
     }
 
+    /// The video follows with the next tick.
     pub fn set_paused(&mut self, paused: bool) {
-        if let Some(audio) = &self.audio {
-            if let Err(error) = audio.set(c"pause", flag(paused)) {
-                self.error = Some(error.to_string());
-                return;
-            }
-            self.paused = paused;
-            if let Some(video) = &mut self.video
-                && let Err(error) = video.set_paused(paused || self.eof || !video.visible())
-            {
-                self.error = Some(error.to_string());
-            }
+        let Some(audio) = &self.audio else { return };
+        // A pending seek resumes playback itself, so nothing plays from the old position.
+        if (paused || !self.seeking)
+            && let Err(error) = audio.set(c"pause", flag(paused))
+        {
+            self.lost_control(error);
+            return;
         }
+        self.paused = paused;
     }
 
     pub fn set_volume(&mut self, volume: f64) {
@@ -150,28 +184,7 @@ impl Player {
         if let Some(audio) = &self.audio
             && let Err(error) = audio.set(c"volume", &number(self.volume * 100.0))
         {
-            self.error = Some(error.to_string());
-        }
-    }
-
-    #[cfg(test)]
-    pub fn set_speed(&mut self, rate: f64, preserve_pitch: bool) {
-        if !rate.is_finite() || rate <= 0.0 {
-            return;
-        }
-        self.speed = rate.clamp(0.01, 100.0);
-        self.preserve_pitch = preserve_pitch;
-        if let Some(audio) = &self.audio
-            && let Err(error) = audio
-                .set(c"audio-pitch-correction", flag(preserve_pitch))
-                .and_then(|()| audio.set(c"speed", &number(self.speed)))
-        {
-            self.error = Some(error.to_string());
-        }
-        if let Some(video) = &self.video
-            && let Err(error) = video.set_speed(self.speed)
-        {
-            self.error = Some(error.to_string());
+            self.lost_control(error);
         }
     }
 
@@ -179,83 +192,70 @@ impl Player {
         if self.audio.is_none() || !seconds.is_finite() {
             return;
         }
-        let target = if self.duration > 0.0 {
+        self.position = if self.duration > 0.0 {
             seconds.clamp(0.0, self.duration)
         } else {
             seconds.max(0.0)
         };
-        self.position = target;
-        self.requested_seek = Some(target);
+        self.seeking = true;
         if let Some(video) = &mut self.video {
             video.seek();
-        }
-        self.apply_seek();
-    }
-
-    fn apply_seek(&mut self) {
-        if !self.loaded {
-            return;
-        }
-        if let (Some(audio), Some(target)) = (&self.audio, self.requested_seek.take())
-            && let Err(error) = audio
-                .seek(target)
-                .and_then(|()| audio.set(c"pause", flag(self.paused)))
-        {
-            self.error = Some(error.to_string());
         }
     }
 
     pub fn stop(&mut self) {
-        self.video = None;
-        self.audio = None;
-        self.clear_analysis();
-        self.analysis_source = None;
-        self.position = 0.0;
-        self.duration = 0.0;
-        self.paused = true;
-        self.loaded = false;
-        self.eof = false;
-        self.requested_seek = None;
-        self.error = None;
+        *self = Self::stopped(self.muted, self.volume);
     }
 
     pub fn tick(&mut self) -> Snapshot {
         let mut ended = false;
         if let Some(audio) = &self.audio {
-            let mut event_eof = false;
             for event in audio.events() {
                 match event {
                     PlaybackEvent::Loaded => self.loaded = true,
-                    PlaybackEvent::Eof => event_eof = true,
                     PlaybackEvent::Error(error) => {
                         self.loaded = false;
                         self.paused = true;
-                        self.error = Some(format!("Audio playback: {error}"));
+                        self.error = Some(PlaybackError::fatal(format!("Audio playback: {error}")));
                     }
+                    // keep-open holds the file at its end, which eof-reached reports.
+                    PlaybackEvent::Eof | PlaybackEvent::Restarted => {}
                 }
             }
+            let mut eof = false;
             if self.loaded {
                 self.duration = audio.number(c"duration").unwrap_or(self.duration);
-                if self.requested_seek.is_none() {
-                    self.position = audio.number(c"time-pos").unwrap_or(self.position);
+                if self.seeking {
+                    // mpv only queues a seek. Until the next tick its clock and its end of file
+                    // still belong to the old position.
+                    self.seeking = false;
+                    if let Err(error) = audio
+                        .seek(self.position)
+                        .and_then(|()| audio.set(c"pause", flag(self.paused)))
+                    {
+                        self.lost_control(error);
+                    }
+                } else {
+                    eof = audio.boolean(c"eof-reached").unwrap_or(false);
+                    // The clock stops short of the duration, which would make the song look unfinished.
+                    self.position = if eof && self.duration > 0.0 {
+                        self.duration
+                    } else {
+                        audio.number(c"time-pos").unwrap_or(self.position)
+                    };
                 }
             }
-            let eof = event_eof || audio.boolean(c"eof-reached").unwrap_or(false);
             ended = eof && !self.eof;
             self.eof = eof;
             if ended {
                 self.paused = true;
-                if self.duration > 0.0 {
-                    self.position = self.duration;
-                }
             }
         }
-        self.apply_seek();
         if let Some(video) = &mut self.video
             && let Err(error) = video.sync(self.position, self.paused || self.eof || !self.loaded)
         {
             self.video = None;
-            self.error = Some(format!("Video playback: {error:#}"));
+            self.warn(format!("Video playback: {error:#}"));
         }
         Snapshot {
             position: self.position,
@@ -272,40 +272,19 @@ impl Player {
         self.video.as_ref().is_some_and(Video::visible)
     }
 
-    #[cfg(test)]
-    pub fn frame(&mut self, width: u32, height: u32) -> Option<Arc<RenderImage>> {
-        self.video_frame(&Arc::new(VideoView {
-            width,
-            height,
-            ..Default::default()
-        }))
-    }
-
-    pub fn video_frame(&mut self, view: &Arc<VideoView>) -> Option<Arc<RenderImage>> {
+    pub fn video_frame(&mut self, view: VideoView) -> Option<Arc<RenderImage>> {
         match self.video.as_mut()?.frame(view) {
             Ok(frame) => frame,
             Err(error) => {
                 self.video = None;
-                self.error = Some(format!("Video rendering: {error:#}"));
+                self.warn(format!("Video rendering: {error:#}"));
                 None
             }
         }
     }
 
-    /// Returns linear FFT bins from 0 Hz to just below 22.05 kHz, scaled to 0–1.
-    #[cfg(test)]
-    pub fn spectrum(&mut self) -> Vec<f32> {
-        self.update_analysis(2048)
-            .map_or_else(Vec::new, Analysis::spectrum)
-    }
-
-    /// Returns 2048 mono PCM samples around the playhead, scaled to -1–1.
-    #[cfg(test)]
-    pub fn waveform(&mut self) -> Vec<f32> {
-        self.update_analysis(2048)
-            .map_or_else(Vec::new, |analysis| analysis.waveform())
-    }
-
+    /// Returns linear FFT bins from 0 Hz to just below 22.05 kHz, scaled to 0–1, and the
+    /// `size` mono PCM samples around the playhead they come from, scaled to -1–1.
     pub fn signals(&mut self, size: usize) -> (Vec<f32>, Vec<f32>) {
         self.update_analysis(size)
             .map_or_else(Default::default, |analysis| {
@@ -323,11 +302,11 @@ impl Player {
         }
         if self.analysis.as_ref().is_none_or(|a| a.size() != size) {
             self.analysis = None;
-            match Analysis::new(self.api.clone(), self.analysis_source.as_deref()?, size) {
+            match Analysis::new(self.analysis_source.as_deref()?, size) {
                 Ok(analysis) => self.analysis = Some(analysis),
                 Err(error) => {
                     self.analysis_source = None;
-                    self.error = Some(format!("Audio analysis: {error:#}"));
+                    self.warn(format!("Audio analysis: {error:#}"));
                 }
             }
         }
@@ -343,7 +322,7 @@ impl Player {
         if let Err(error) = self.analysis.as_mut()?.update(seconds, self.duration) {
             self.analysis_source = None;
             self.analysis = None;
-            self.error = Some(format!("Audio analysis: {error:#}"));
+            self.warn(format!("Audio analysis: {error:#}"));
         }
         self.analysis.as_mut()
     }

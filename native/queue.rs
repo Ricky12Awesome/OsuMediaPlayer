@@ -1,3 +1,4 @@
+use crate::prefs::Repeat;
 use std::{collections::VecDeque, sync::Arc};
 
 #[derive(Clone, Copy)]
@@ -91,10 +92,16 @@ impl Queue {
         self.order.get(self.at).copied()
     }
 
-    pub fn step(&mut self, back: bool, shuffle: bool, repeat: &str, ended: bool) -> Option<usize> {
+    pub fn step(
+        &mut self,
+        back: bool,
+        shuffle: bool,
+        repeat: Repeat,
+        ended: bool,
+    ) -> Option<usize> {
         let n = self.order.len();
         let current = *self.order.get(self.at)?;
-        if ended && repeat == "one" {
+        if ended && repeat == Repeat::One {
             return Some(self.trail.get(self.cursor).map_or(current, |e| e.index));
         }
         if !back && let Some(index) = self.pending.pop_front() {
@@ -144,7 +151,7 @@ impl Queue {
             self.at - 1
         } else if !back && self.at + 1 < n {
             self.at + 1
-        } else if repeat == "all" {
+        } else if repeat == Repeat::All {
             if back { n - 1 } else { 0 }
         } else {
             return None;
@@ -186,15 +193,15 @@ mod tests {
         let mut q = Queue::default();
         q.select(Arc::new(vec![5, 7]), 0);
         q.pending.extend([4, 4]);
-        assert_eq!(q.step(false, false, "one", true), Some(5));
+        assert_eq!(q.step(false, false, Repeat::One, true), Some(5));
         for i in [4, 4, 7] {
-            assert_eq!(q.step(false, false, "off", false), Some(i));
+            assert_eq!(q.step(false, false, Repeat::Off, false), Some(i));
         }
-        assert_eq!(q.step(false, false, "off", true), None);
-        assert_eq!(q.step(true, false, "off", false), Some(4));
-        assert_eq!(q.step(false, false, "one", true), Some(4));
-        assert_eq!(q.step(false, false, "off", false), Some(7));
-        assert_eq!(q.step(false, false, "all", true), Some(5));
+        assert_eq!(q.step(false, false, Repeat::Off, true), None);
+        assert_eq!(q.step(true, false, Repeat::Off, false), Some(4));
+        assert_eq!(q.step(false, false, Repeat::One, true), Some(4));
+        assert_eq!(q.step(false, false, Repeat::Off, false), Some(7));
+        assert_eq!(q.step(false, false, Repeat::All, true), Some(5));
     }
     #[test]
     fn streaming_growth_keeps_the_playing_song_and_pending_history() {
@@ -202,11 +209,11 @@ mod tests {
         let early = Arc::new(vec![0, 1]);
         q.select(early.clone(), 0);
         q.pending.push_back(8);
-        assert_eq!(q.step(false, false, "off", false), Some(8));
+        assert_eq!(q.step(false, false, Repeat::Off, false), Some(8));
         q.grow(&early, &Arc::new(vec![2, 0, 3, 1]));
-        assert_eq!(q.step(false, false, "off", false), Some(3));
-        assert_eq!(q.step(true, false, "off", false), Some(8));
-        assert_eq!(q.step(true, false, "off", false), Some(0));
+        assert_eq!(q.step(false, false, Repeat::Off, false), Some(3));
+        assert_eq!(q.step(true, false, Repeat::Off, false), Some(8));
+        assert_eq!(q.step(true, false, Repeat::Off, false), Some(0));
     }
     #[test]
     fn random_and_shuffle_share_history() {
@@ -214,14 +221,14 @@ mod tests {
         assert_eq!(q.random(false), None);
         q.select(Arc::new(vec![4]), 0);
         assert_eq!(q.random(false), Some(4));
-        assert_eq!(q.step(false, true, "off", true), None);
+        assert_eq!(q.step(false, true, Repeat::Off, true), None);
         q.select(Arc::new(vec![0, 1, 2]), 0);
         let first = q.random(false).unwrap();
         assert_ne!(first, 0);
         assert_eq!(q.random(true), Some(0));
         assert_eq!(q.random(true), None);
-        assert_eq!(q.step(false, true, "off", false), Some(first));
-        assert_eq!(q.step(true, true, "off", false), Some(0));
+        assert_eq!(q.step(false, true, Repeat::Off, false), Some(first));
+        assert_eq!(q.step(true, true, Repeat::Off, false), Some(0));
         q.random(false);
         assert_eq!(q.history.len(), 2);
     }
@@ -231,12 +238,12 @@ mod tests {
         q.select(Arc::new(vec![0, 1, 2]), 0);
         q.pending.push_back(9);
         for i in [9, 1, 2] {
-            assert_eq!(q.step(false, false, "off", false), Some(i));
+            assert_eq!(q.step(false, false, Repeat::Off, false), Some(i));
         }
         for i in [1, 0] {
-            assert_eq!(q.step(true, false, "off", false), Some(i));
+            assert_eq!(q.step(true, false, Repeat::Off, false), Some(i));
         }
-        assert_eq!(q.step(true, false, "off", false), None);
+        assert_eq!(q.step(true, false, Repeat::Off, false), None);
         assert!(q.trail.is_empty());
     }
 }
