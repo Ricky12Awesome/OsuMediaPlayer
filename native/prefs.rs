@@ -1,13 +1,13 @@
 use crate::{
     artwork::{Blur, BlurStyle, Direction},
-    model::Song,
+    model::{Asset, Map, Song, Video},
     visualizer,
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -162,6 +162,8 @@ pub struct Preferences {
     pub path: Option<PathBuf>,
     pub last: Option<String>,
     pub favorites: HashSet<String>,
+    /// The hash of the map picked for each song.
+    pub picked_maps: HashMap<String, String>,
     pub sort: Sort,
     pub descending: bool,
     pub title_unicode: bool,
@@ -180,6 +182,10 @@ pub struct Preferences {
     pub direction: Direction,
     pub caption_position: CaptionPosition,
     pub list_width: f32,
+    /// Whether the song list has a map list under it, and whether that is folded away.
+    pub maps: bool,
+    pub maps_hidden: bool,
+    pub maps_height: f32,
     pub settings_open: bool,
     pub settings_width: f32,
     #[serde(deserialize_with = "lenient_field")]
@@ -194,6 +200,8 @@ pub struct Preferences {
 /// The narrowest and widest a docked panel can be dragged.
 pub const LIST_WIDTH: (f32, f32) = (340., 720.);
 pub const SETTINGS_WIDTH: (f32, f32) = (340., 520.);
+/// The shortest and tallest the map list can be dragged.
+pub const MAPS_HEIGHT: (f32, f32) = (110., 1200.);
 
 impl Default for Preferences {
     fn default() -> Self {
@@ -201,6 +209,7 @@ impl Default for Preferences {
             path: None,
             last: None,
             favorites: HashSet::new(),
+            picked_maps: HashMap::new(),
             sort: Sort::default(),
             descending: false,
             title_unicode: false,
@@ -219,6 +228,9 @@ impl Default for Preferences {
             direction: Direction::default(),
             caption_position: CaptionPosition::default(),
             list_width: 440.,
+            maps: true,
+            maps_hidden: false,
+            maps_height: 230.,
             settings_open: false,
             settings_width: 380.,
             visualizer: Default::default(),
@@ -281,6 +293,7 @@ impl Preferences {
         p.volume = p.volume.clamp(0., 1.);
         p.list_width = p.list_width.clamp(LIST_WIDTH.0, LIST_WIDTH.1);
         p.settings_width = p.settings_width.clamp(SETTINGS_WIDTH.0, SETTINGS_WIDTH.1);
+        p.maps_height = p.maps_height.clamp(MAPS_HEIGHT.0, MAPS_HEIGHT.1);
         p.blur = p.blur.clamp(1., 24.);
         p.dim = p.dim.clamp(0., 100.);
         p.visualizer.sanitize();
@@ -307,6 +320,19 @@ impl Preferences {
     }
     pub fn artist<'a>(&self, song: &'a Song) -> &'a str {
         song.artist(self.artist_unicode)
+    }
+    /// The map picked for a song, unless the song no longer has it.
+    pub fn picked<'a>(&self, song: &'a Song) -> Option<&'a Map> {
+        let hash = self.picked_maps.get(&song.id)?;
+        song.maps.iter().find(|map| map.hash == *hash)
+    }
+    pub fn background<'a>(&self, song: &'a Song) -> Option<&'a Asset> {
+        let own = self.picked(song).and_then(|map| map.background.as_ref());
+        own.or(song.background.as_ref())
+    }
+    pub fn video<'a>(&self, song: &'a Song) -> Option<&'a Video> {
+        let own = self.picked(song).and_then(|map| map.video.as_ref());
+        own.or(song.video.as_ref())
     }
     pub fn export(&self, visualizer: bool) -> Value {
         if visualizer {
@@ -348,6 +374,7 @@ impl Preferences {
             path: self.path.take(),
             last: self.last.take(),
             favorites: std::mem::take(&mut self.favorites),
+            picked_maps: std::mem::take(&mut self.picked_maps),
             settings_open: self.settings_open,
             ..Default::default()
         };
@@ -391,9 +418,46 @@ mod tests {
     fn invalid_ranges_are_clamped() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.json");
-        fs::write(&path, br#"{"volume":50,"listWidth":3}"#).unwrap();
+        fs::write(&path, br#"{"volume":50,"listWidth":3,"mapsHeight":1e9}"#).unwrap();
         let p = Preferences::load(&path);
         assert_eq!((p.volume, p.list_width), (1., LIST_WIDTH.0));
+        assert_eq!(p.maps_height, MAPS_HEIGHT.1);
+    }
+    #[test]
+    fn a_picked_map_survives_a_restart_and_shows_its_own_media() {
+        let asset = |name: &str| Asset {
+            name: name.into(),
+            hash: name.into(),
+        };
+        let map = |hash: &str, background: Option<&str>| Map {
+            hash: hash.into(),
+            background: background.map(asset),
+            ..Map::default()
+        };
+        let mut song = Song {
+            id: "song".into(),
+            background: Some(asset("shared")),
+            video: Some(Video::default()),
+            maps: vec![map("plain", None), map("special", Some("own"))],
+            ..Song::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.json");
+        let mut p = Preferences::default();
+        assert!(p.picked(&song).is_none());
+        for (hash, background) in [("special", "own"), ("plain", "shared")] {
+            p.picked_maps.insert("song".into(), hash.into());
+            p.reset();
+            p.save(&path).unwrap();
+            p = Preferences::load(&path);
+            assert_eq!(p.picked(&song).unwrap().hash, hash);
+            assert_eq!(p.background(&song).unwrap().name, background);
+            assert_eq!(p.video(&song), song.video.as_ref());
+        }
+        // An update can replace the map.
+        song.maps.remove(0);
+        assert!(p.picked(&song).is_none());
+        assert_eq!(p.background(&song).unwrap().name, "shared");
     }
     #[test]
     fn unfamiliar_values_reset_only_themselves() {

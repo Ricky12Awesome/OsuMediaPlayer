@@ -1,5 +1,5 @@
 use crate::{
-    model::{BeatmapSearchData, Song},
+    model::{Map, Song},
     prefs::Sort,
 };
 use std::{
@@ -110,12 +110,26 @@ pub fn query(songs: &[impl Borrow<Song>], options: &Query) -> Vec<usize> {
     order
 }
 
-fn filter(options: &Query) -> impl Fn(&Song) -> bool {
+/// The positions of the maps that a search finds in a song, or of all if it finds none.
+pub fn maps(song: &Song, search: &str) -> Vec<usize> {
+    let found: Vec<_> = parse(search).maps(song).collect();
+    if found.is_empty() {
+        (0..song.maps.len()).collect()
+    } else {
+        found
+    }
+}
+
+fn parse(search: &str) -> search::Search {
     // Bound the search to 1,000 UTF-16 code units, without half of a pair at the end.
-    let text: String = char::decode_utf16(options.search.encode_utf16().take(1000))
+    let text: String = char::decode_utf16(search.encode_utf16().take(1000))
         .map_while(Result::ok)
         .collect();
-    let search = search::Search::parse(&text, chrono::Utc::now());
+    search::Search::parse(&text, chrono::Utc::now())
+}
+
+fn filter(options: &Query) -> impl Fn(&Song) -> bool {
+    let search = parse(&options.search);
     let collection = norm(&options.collection);
     let tags: Vec<_> = options
         .tags
@@ -178,8 +192,8 @@ fn rank(number: f64) -> u64 {
     number.to_bits()
 }
 
-fn lowest(song: &Song, value: fn(&BeatmapSearchData) -> f64) -> Option<u64> {
-    song.beatmap_search.iter().map(|map| rank(value(map))).min()
+fn lowest(song: &Song, value: fn(&Map) -> f64) -> Option<u64> {
+    song.maps.iter().map(|map| rank(value(map))).min()
 }
 
 #[cfg(test)]

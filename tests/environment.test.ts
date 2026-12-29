@@ -92,7 +92,7 @@ test("generated Realm and hashed assets cover media containers without an osu! i
         expected.audio,
         expected.background,
         expected.video,
-        expected.beatmap,
+        ...expected.maps.flatMap((map) => [map.file, map.background]),
       ].filter((asset): asset is FixtureAsset => asset !== undefined);
       assert.deepEqual(
         new Map(set.Files.map((file) => [file.Filename, file.File?.Hash])),

@@ -41,11 +41,12 @@ impl Thumbs {
     }
 }
 
-const SEARCH_HINT: &str = "Filter with artist, title, source, bpm, length, lastplayed, played, created, submitted, ranked, status or tag. For example: status=r,l length>=120";
+const SEARCH_HINT: &str = "Finds songs and their maps. Filter with artist, title, source, diff, stars, bpm, length, lastplayed, played, created, submitted, ranked, status or tag. For example: diff=insane stars>=5 length>=120";
 
 impl Music {
     fn thumbnail(&mut self, index: usize, cx: &mut Cx) -> Option<Arc<RenderImage>> {
-        let hash = self.songs.get(index)?.background_hash.clone()?;
+        let background = self.prefs.background(self.songs.get(index)?)?;
+        let hash = background.hash.clone();
         if let Some(image) = self.thumbs.get(&hash) {
             return image;
         }
@@ -490,7 +491,14 @@ impl Music {
             .child(self.search_field(w, cx))
             .child(self.filters(cx).py(r(8.)))
             .children(self.status(cx))
-            .child(self.songs(cx))
+            .child(
+                col()
+                    .relative()
+                    .flex_1()
+                    .child(read_bounds(self.maps.area.clone()))
+                    .child(col().flex_1().min_h(r(maps::SONGS)).child(self.songs(cx)))
+                    .children(self.maps_panel(cx)),
+            )
     }
 }
 

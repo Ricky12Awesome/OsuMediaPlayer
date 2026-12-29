@@ -140,6 +140,7 @@ void read(const char *path, Emit emit, void *context)
 
     const ColKey map_hashes[] = {maps->get_column_key("Hash"), maps->get_column_key("MD5Hash"),
                                  maps->get_column_key("OnlineMD5Hash")};
+    auto name = maps->get_column_key("DifficultyName");
     auto length = maps->get_column_key("Length");
     auto bpm = maps->get_column_key("BPM");
     auto stars = maps->get_column_key("StarRating");
@@ -204,6 +205,7 @@ void read(const char *path, Emit emit, void *context)
         record.integer(key);
         for (auto column : map_hashes)
             record.string(get(map, column));
+        record.string(get(map, name));
         for (auto column : metadata_strings)
             record.string(get(metadata, column));
         record.strings(metadata, user_tags);

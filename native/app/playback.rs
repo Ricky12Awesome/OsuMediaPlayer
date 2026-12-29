@@ -42,20 +42,44 @@ impl Music {
             self.start(index, 0., false, cx);
         }
     }
+    /// Where the video of a song is and when it starts.
+    fn video_file(&self, song: &Song) -> (Option<PathBuf>, f64) {
+        let video = self.prefs.video(song).filter(|_| self.prefs.videos);
+        video.map_or((None, 0.), |video| {
+            (media_path(&self.root, &video.file.hash), video.offset)
+        })
+    }
+    /// Makes a change that can give the current song another background or video, and
+    /// loads what is different.
+    pub(super) fn change_media(&mut self, cx: &mut Cx, change: impl FnOnce(&mut Self)) {
+        let media = |s: &Self| {
+            s.song().map(|song| {
+                let background = s.prefs.background(song).cloned();
+                (background, s.prefs.video(song).cloned())
+            })
+        };
+        let before = media(self);
+        change(self);
+        let after = media(self);
+        if before == after {
+            return;
+        }
+        let (background, video) = before.unwrap_or_default();
+        let (new_background, new_video) = after.unwrap_or_default();
+        if new_background != background {
+            self.reload_art(cx);
+        }
+        if self.started && new_video != video {
+            self.update_video(cx);
+        }
+        self.load_debug(cx);
+    }
     pub(super) fn update_video(&mut self, cx: &mut Cx) {
         self.clear_video(cx);
         let Some(i) = self.current else { return };
-        let song = &self.songs[i];
-        let path = song
-            .video_hash
-            .as_deref()
-            .filter(|_| self.prefs.videos)
-            .and_then(|hash| media_path(&self.root, hash));
+        let (path, offset) = self.video_file(&self.songs[i]);
         if self.started {
-            self.send(Command::Video {
-                path,
-                offset: song.video_offset,
-            });
+            self.send(Command::Video { path, offset });
         } else if path.is_some() {
             self.start(i, self.position, true, cx);
         }
@@ -65,15 +89,11 @@ impl Music {
         let Some(song) = self.songs.get(index) else {
             return;
         };
-        let Some(audio) = media_path(&self.root, &song.audio_hash) else {
+        let Some(audio) = media_path(&self.root, &song.audio.hash) else {
             self.error = Some("Invalid audio hash".into());
             return;
         };
-        let video = song
-            .video_hash
-            .as_deref()
-            .filter(|_| self.prefs.videos)
-            .and_then(|v| media_path(&self.root, v));
+        let (video, offset) = self.video_file(song);
         let changed = self.current != Some(index);
         self.error = None;
         self.generation += 1;
@@ -87,7 +107,7 @@ impl Music {
             generation: self.generation,
             audio,
             video,
-            offset: song.video_offset,
+            offset,
             start: position,
             paused,
         });
@@ -145,7 +165,9 @@ impl Music {
     pub(super) fn sync_services(&mut self) {
         if let Some(services) = &mut self.services {
             let song = self.current.and_then(|i| self.songs.get(i));
-            let artwork = song.and_then(|s| media_path(&self.root, s.background_hash.as_deref()?));
+            let artwork = song
+                .and_then(|song| self.prefs.background(song))
+                .and_then(|asset| media_path(&self.root, &asset.hash));
             services.update(
                 &self.prefs,
                 song.map(|song| NowPlaying {

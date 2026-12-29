@@ -206,6 +206,12 @@ impl Music {
                     self.prefs.settings_width = width;
                 }
             }
+            Drag::Maps(area) => {
+                let height = f32::from(area.bottom() - p.y) / self.zoom;
+                let room = f32::from(area.size.height) / self.zoom - maps::SONGS;
+                let (min, max) = prefs::MAPS_HEIGHT;
+                self.prefs.maps_height = height.min(room).clamp(min, max);
+            }
             Drag::Seek => {
                 let window = Bounds::new(point(px(0.), px(0.)), self.viewport);
                 self.preview = Some(slider_ratio(window, p.x, transport::SCRUBBER, self.zoom));

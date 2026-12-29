@@ -354,17 +354,132 @@ fn filters_narrow_the_list_and_keep_their_menu_in_place() {
     p.key("ctrl-f");
     p.update(|s, w, cx| {
         assert!(s.search.focus_handle(cx).is_focused(w));
-        s.search.update(cx, |input, cx| {
-            input.content = "Azure".into();
-            cx.notify();
-        });
     });
-    p.cx.run_until_parked();
-    p.advance(200);
+    search(&mut p, "Azure");
     p.read(|s| {
         assert_eq!(s.order.len(), 1);
         assert_eq!(s.songs[s.order[0]].title, "Azure Orbit");
     });
+}
+
+fn search(p: &mut Player, text: &'static str) {
+    p.update(|s, _, cx| {
+        s.search.update(cx, |input, cx| {
+            input.content = text.into();
+            cx.notify();
+        })
+    });
+    p.cx.run_until_parked();
+    p.advance(200);
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn maps_belong_to_the_selected_song_and_stay_picked() {
+    let mut p = Player::open(1440., 920.);
+    let background = |s: &Music| s.prefs.background(s.song().unwrap()).unwrap().name.clone();
+    let listed = |p: &mut Player| p.read(|s| s.maps.listed.clone());
+    assert_eq!(listed(&mut p), [0, 1, 2]);
+    p.press(("map", 2usize));
+    p.read(|s| {
+        assert!(s.playing);
+        assert_eq!(background(s), "set-3/insane.png");
+    });
+    // The maps share the audio, so it goes on while the artwork changes.
+    let generation = p.read(|s| s.generation);
+    p.update(|s, _, _| s.position = 4.);
+    p.press(("map", 0usize));
+    p.read(|s| {
+        assert!(s.playing);
+        assert_eq!((s.position, s.generation), (4., generation));
+        assert_eq!(background(s), "set-3/background.png");
+    });
+    p.key("space");
+    p.press(("map", 2usize));
+    p.read(|s| assert!(s.playing && s.position == 4.));
+
+    p.press(("song", 1usize));
+    assert_eq!(listed(&mut p), [0]);
+    // Browsing back shows the maps of a song that isn't playing. Picking one plays it.
+    p.key("home");
+    assert_eq!(listed(&mut p), [0, 1, 2]);
+    p.read(|s| assert_eq!(s.song().unwrap().title, "Coral Circuit"));
+    p.press(("map", 1usize));
+    p.read(|s| {
+        let song = s.song().unwrap();
+        assert_eq!(song.title, "Azure Orbit");
+        assert_eq!(s.prefs.picked(song).unwrap().name, "Hard");
+    });
+    p.press(("song", 1usize));
+    p.press(("song", 0usize));
+    p.read(|s| assert_eq!(s.prefs.picked(s.song().unwrap()).unwrap().name, "Hard"));
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn searching_narrows_the_maps_with_the_songs() {
+    let mut p = Player::open(1440., 920.);
+    p.press(("song", 1usize));
+    let state = |p: &mut Player| p.read(|s| (s.order.len(), s.maps.listed.clone()));
+    // The playing song has no such map, so the first song that does is selected.
+    search(&mut p, "insane");
+    assert_eq!(state(&mut p), (1, vec![2]));
+    p.press(("map", 0usize));
+    p.read(|s| {
+        let song = s.song().unwrap();
+        assert_eq!(song.title, "Azure Orbit");
+        assert_eq!(s.prefs.picked(song).unwrap().name, "Insane");
+    });
+    search(&mut p, "azure stars<5");
+    assert_eq!(state(&mut p), (1, vec![0, 1]));
+    // Without results the current song keeps the panel, and all of its maps.
+    search(&mut p, "no such map");
+    assert_eq!(state(&mut p), (0, vec![0, 1, 2]));
+    search(&mut p, "");
+    assert_eq!(state(&mut p), (4, vec![0, 1, 2]));
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn the_map_panel_can_be_resized_hidden_and_turned_off() {
+    let mut p = Player::open(1440., 920.);
+    let top = |_: &mut Player| placed("maps-divider").top();
+    let drag = |p: &mut Player, by: f32| {
+        let from = placed("maps-divider").center();
+        button_down(&mut p.cx, p.win, from, MouseButton::Left);
+        let to = from + point(px(0.), px(by));
+        move_mouse(&mut p.cx, p.win, to.x.into(), to.y.into());
+        button_up(&mut p.cx, p.win, to, MouseButton::Left);
+        p.draw();
+    };
+    let before = top(&mut p);
+    drag(&mut p, -100.);
+    assert!((top(&mut p) - before + px(100.)).abs() < px(5.));
+    // Neither side can be dragged away.
+    drag(&mut p, 2000.);
+    let shortest = super::prefs::MAPS_HEIGHT.0;
+    p.read(|s| assert_eq!(s.prefs.maps_height, shortest));
+    drag(&mut p, -2000.);
+    assert!(top(&mut p) > placed(("song", 0usize)).bottom());
+    let tallest = p.read(|s| s.prefs.maps_height);
+
+    p.press("maps-header");
+    p.read(|s| assert!(s.prefs.maps_hidden && s.prefs.maps_height == tallest));
+    assert!(find(("map", 0usize)).is_none() && find("maps-divider").is_none());
+    assert!(find(("song", 3usize)).is_some());
+
+    // A height from a large window leaves both lists usable in the smallest one.
+    p.press("maps-header");
+    p.resize(360., 580.);
+    let (song, map) = (placed(("song", 0usize)), placed(("map", 0usize)));
+    assert!(song.bottom() <= placed("maps-header").top());
+    assert!(map.bottom() <= placed("play").top());
+
+    p.resize(1440., 920.);
+    p.press("settings");
+    p.press("Maps under the song list");
+    p.read(|s| assert!(!s.prefs.maps));
+    assert!(find("maps-header").is_none() && find(("map", 0usize)).is_none());
 }
 
 #[test]

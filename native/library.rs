@@ -122,7 +122,7 @@ fn file_stamp(path: &Path) -> std::io::Result<[u64; 7]> {
 }
 
 // Change the version whenever Song or Library is stored differently.
-const CACHE: &str = "realm-songs-v3.bin";
+const CACHE: &str = "realm-songs-v4.bin";
 const CACHES: &str = "realm-songs-";
 
 pub fn cache_file(dir: &Path) -> PathBuf {
@@ -210,9 +210,32 @@ mod tests {
         assert_eq!(coral.stars, 2.0);
         assert_eq!(coral.difficulty_count, 1);
         assert_eq!(coral.tags, ["coral", "fixture"]);
-        assert_eq!(coral.audio_name, "set-1/audio.mp3");
-        assert_eq!(coral.background_name, "set-1/background.png");
-        assert_eq!(coral.video_name, "set-1/video.mp4");
+        assert_eq!(coral.audio.name, "set-1/audio.mp3");
+        let background = coral.background.as_ref().unwrap();
+        assert_eq!(background.name, "set-1/background.png");
+        let video = coral.video.as_ref().unwrap();
+        assert_eq!(video.file.name, "set-1/video.mp4");
+
+        let azure = cold.songs.iter().find(|song| song.title == "Azure Orbit");
+        let azure = azure.unwrap();
+        assert_eq!(azure.difficulty_count, 3);
+        // Realm returns them in any order, and the song takes the artwork of the first.
+        let maps = azure.maps.iter().map(|map| {
+            let background = map.background.as_ref().or(azure.background.as_ref());
+            (
+                map.name.as_str(),
+                map.stars,
+                background.unwrap().name.as_str(),
+            )
+        });
+        assert_eq!(
+            maps.collect::<Vec<_>>(),
+            [
+                ("Easy", 2.0, "set-3/background.png"),
+                ("Hard", 4.0, "set-3/background.png"),
+                ("Insane", 6.0, "set-3/insane.png"),
+            ]
+        );
 
         let stamp = stamp(&root.canonicalize()?.join("client.realm"))?;
         let cached = read_index(&cache, &stamp).unwrap();

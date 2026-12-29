@@ -225,22 +225,21 @@ impl Music {
                     .and_then(|id| songs.iter().position(|song| song.id == *id))
             })
             .flatten();
-        if restore.is_some() {
-            self.current = restore;
-        }
+        // The picked map of the current song can arrive after the song itself.
+        self.change_media(cx, |s| {
+            s.current = s.current.or(restore);
+            s.songs = Arc::new(songs);
+            s.root = root;
+        });
         self.beatmaps = beatmaps;
         self.tags = tags;
         self.collections = collections;
-        self.songs = Arc::new(songs);
         let songs = count(self.songs.len());
         self.search.update(cx, |input, _| {
             input.placeholder = format!("Search {songs} songs").into();
         });
-        self.root = root;
         if restore.is_some() {
             self.duration = self.song().map_or(0., |s| s.duration);
-            self.reload_art(cx);
-            self.load_debug(cx);
         }
         if matches!(self.popup, Some(Popup::Tags | Popup::Collections)) {
             self.filter_facets(cx);
@@ -261,6 +260,7 @@ impl Music {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Asset, Map};
     use core::prelude::v1::test;
     fn stream() -> (async_channel::Sender<Result<Index>>, Import) {
         let (tx, result) = async_channel::bounded(2);
@@ -281,7 +281,10 @@ mod tests {
                     Arc::new(Song {
                         id: i.to_string(),
                         title: format!("Track {i}"),
-                        audio_hash: "a".repeat(64),
+                        audio: Asset {
+                            hash: "a".repeat(64),
+                            ..Default::default()
+                        },
                         duration: 42.,
                         ..Default::default()
                     })
@@ -299,8 +302,10 @@ mod tests {
             order: (0..count).collect(),
         })
     }
-    #[test]
-    fn streamed_results_are_playable_and_a_replaced_import_cannot_overwrite_them() -> Result<()> {
+    fn open(
+        prefs: Preferences,
+        import: Import,
+    ) -> Result<(HeadlessAppContext, WindowHandle<Music>)> {
         let mut cx = HeadlessAppContext::with_asset_source(
             gpui_platform::current_text_system(),
             Arc::new(crate::Assets),
@@ -309,10 +314,9 @@ mod tests {
             crate::init(cx);
             cx.set_reduce_motion(true);
         });
-        let (old, import) = stream();
         let startup = Startup {
             config: None,
-            prefs: Default::default(),
+            prefs,
             cache: Default::default(),
             root: Default::default(),
             headless: true,
@@ -322,6 +326,41 @@ mod tests {
         let win = cx.open_window(size(px(1440.), px(920.)), |w, cx| {
             cx.new(|cx| Music::new(w, cx, startup))
         })?;
+        Ok((cx, win))
+    }
+    #[test]
+    fn a_picked_map_that_arrives_after_its_song_brings_its_artwork() -> Result<()> {
+        let mut prefs = Preferences {
+            last: Some("0".into()),
+            ..Default::default()
+        };
+        prefs.picked_maps.insert("0".into(), "picked".into());
+        let (tx, import) = stream();
+        let (mut cx, win) = open(prefs, import)?;
+        assert!(tx.try_send(batch(1, true)).is_ok());
+        cx.run_until_parked();
+        win.update(&mut cx, |s, _, _| {
+            assert_eq!(s.current, Some(0));
+            assert!(s.hero_task.is_none());
+        })?;
+        let mut last = batch(1, false)?;
+        Song::edit(&mut last.songs[0]).maps = vec![Map {
+            hash: "picked".into(),
+            background: Some(Asset {
+                hash: "b".repeat(64),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
+        assert!(tx.try_send(Ok(last)).is_ok());
+        cx.run_until_parked();
+        win.update(&mut cx, |s, _, _| assert!(s.hero_task.is_some()))?;
+        Ok(())
+    }
+    #[test]
+    fn streamed_results_are_playable_and_a_replaced_import_cannot_overwrite_them() -> Result<()> {
+        let (old, import) = stream();
+        let (mut cx, win) = open(Default::default(), import)?;
         let (tx, import) = stream();
         win.update(&mut cx, |s, _, cx| s.begin_import(import, cx))?;
         let _ = old.try_send(batch(9, false));
