@@ -308,10 +308,7 @@ impl Music {
                         .w(r(w))
                         .justify_center()
                         .py(r(4.))
-                        .rounded(r(7.))
-                        .bg(t.raised)
-                        .border_1()
-                        .border_color(t.border)
+                        .raised(7., cx)
                         .shadow_md()
                         .opacity(hot)
                         .small()
@@ -396,7 +393,7 @@ impl Music {
             .flex_shrink_0()
             .h(r(self.transport_height()))
             .w_full()
-            .bg(t.panel)
+            .panel(cx)
             .px(r(self.gutter()));
         let bar = if self.narrow() {
             let side = || row().flex_1().min_w_0();

@@ -216,14 +216,14 @@ impl Music {
                 fit(pointer.y, height, window.height),
             )
         };
-        let panel = |id, origin: Point<f32>, width: f32| {
-            surface(id, cx)
+        let panel = |id, origin: Point<f32>, width: f32, rows: Stateful<Div>| {
+            surface(id, RADIUS, cx)
                 .absolute()
                 .left(r(origin.x))
                 .top(r(origin.y))
                 .w(r(width))
                 .max_h(r(window.height - 2. * MARGIN))
-                .overflow_y_scroll()
+                .child(rows)
         };
         let origin = at(WIDTH, height(3, 2));
         let open = self.submenu.map(|submenu| {
@@ -241,25 +241,20 @@ impl Music {
                 // Moves the arrow in front of the label.
                 .flex_row_reverse()
                 .child(chevron(14., 0.5));
-            let menu = panel("song-submenu", origin, SUB_WIDTH)
-                .child(back)
-                .child(separator(cx));
-            return vec![self.submenu_rows(menu, groups, cx)];
+            let rows = scrolling().child(back).child(separator(cx));
+            let rows = self.submenu_rows(rows, groups, cx);
+            return vec![panel("song-submenu", origin, SUB_WIDTH, rows)];
         }
-        let menu = self.parent_rows(panel("song-actions", origin, WIDTH), index, origin, cx);
+        let rows = self.parent_rows(index, origin, cx);
+        let menu = panel("song-actions", origin, WIDTH, rows);
         let submenu = open.and_then(|(_, _, groups, beside)| {
-            Some(self.submenu_rows(panel("song-submenu", beside?, SUB_WIDTH), groups, cx))
+            let rows = self.submenu_rows(scrolling(), groups, cx);
+            Some(panel("song-submenu", beside?, SUB_WIDTH, rows))
         });
         [menu].into_iter().chain(submenu).collect()
     }
 
-    fn parent_rows(
-        &self,
-        menu: Stateful<Div>,
-        index: usize,
-        origin: Point<f32>,
-        cx: &Cx,
-    ) -> Stateful<Div> {
+    fn parent_rows(&self, index: usize, origin: Point<f32>, cx: &Cx) -> Stateful<Div> {
         let t = theme(cx);
         // Pointing at a row only opens its submenu if that covers nothing.
         let hover = flyout(origin, 0, 0., size(self.width(), self.height())).is_some();
@@ -279,34 +274,36 @@ impl Music {
                     }
                 }))
         };
-        menu.child(point_at(
+        let enqueue = point_at(
             option("Add to queue", "Add to queue", false, cx, move |s, _, _| {
                 s.enqueue(index)
             }),
             0,
             None,
-        ))
-        .child(separator(cx))
-        .children(PARENTS.iter().enumerate().map(|(i, &(label, submenu))| {
-            let d = option(label, label, false, cx, move |s, _, _| {
-                s.submenu = Some(submenu);
-                s.cursor = NOWHERE;
-            })
-            .child(row().text_color(t.faint).child(glyph("ChevronRight", 14.)));
-            point_at(d, i + 1, Some(submenu))
-        }))
+        );
+        scrolling()
+            .child(enqueue)
+            .child(separator(cx))
+            .children(PARENTS.iter().enumerate().map(|(i, &(label, submenu))| {
+                let d = option(label, label, false, cx, move |s, _, _| {
+                    s.submenu = Some(submenu);
+                    s.cursor = NOWHERE;
+                })
+                .child(row().text_color(t.faint).child(glyph("ChevronRight", 14.)));
+                point_at(d, i + 1, Some(submenu))
+            }))
     }
 
     fn submenu_rows(
         &self,
-        mut menu: Stateful<Div>,
+        mut rows: Stateful<Div>,
         groups: Vec<Vec<Entry>>,
         cx: &Cx,
     ) -> Stateful<Div> {
         let mut position = 0;
         for (i, group) in groups.into_iter().enumerate() {
             if i > 0 {
-                menu = menu.child(separator(cx));
+                rows = rows.child(separator(cx));
             }
             for (label, target) in group {
                 let missing = target.is_none();
@@ -315,7 +312,7 @@ impl Music {
                         s.run_target(target, cx);
                     }
                 });
-                menu = menu.child(if missing {
+                rows = rows.child(if missing {
                     d.disabled(true).tooltip(hint("This song has none"))
                 } else {
                     position += 1;
@@ -323,7 +320,7 @@ impl Music {
                 });
             }
         }
-        menu
+        rows
     }
 }
 

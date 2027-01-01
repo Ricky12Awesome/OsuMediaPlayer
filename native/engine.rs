@@ -1,9 +1,10 @@
 pub(crate) use crate::player::{Sound, VideoView};
 use crate::{
+    artwork::Picture,
     player::{Player, Snapshot},
     storyboard::Source,
 };
-use gpui::{ImageId, RenderImage};
+use gpui::ImageId;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -38,7 +39,7 @@ pub struct Update {
     pub generation: u64,
     pub state: Snapshot,
     /// The video or storyboard, if any is showing.
-    pub frame: Option<Arc<RenderImage>>,
+    pub frame: Option<Picture>,
     pub sound: Sound,
 }
 
@@ -285,7 +286,7 @@ impl Outbox {
             error: None,
             ..update.state
         };
-        let current = (steady, update.frame.as_ref().map(|frame| frame.id));
+        let current = (steady, update.frame.as_ref().map(|frame| frame.image.id));
         if !always && !event && self.last.as_ref() == Some(&current) {
             return;
         }

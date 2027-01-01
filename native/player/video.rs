@@ -1,5 +1,5 @@
 use super::ffi::{Mpv, PlaybackEvent, RenderContext, flag};
-use crate::artwork::{self, Blur};
+use crate::artwork::{self, Blur, Picture};
 use anyhow::Result;
 use gpui::RenderImage;
 use std::{
@@ -133,7 +133,7 @@ impl Video {
         self.in_range && self.ready
     }
 
-    pub fn frame(&mut self, view: VideoView) -> Result<Option<Arc<RenderImage>>> {
+    pub fn frame(&mut self, view: VideoView) -> Result<Option<Picture>> {
         if self.cover != view.cover {
             self.mpv
                 .set(c"panscan", if view.cover { c"1" } else { c"0" })?;
@@ -165,7 +165,7 @@ type Request = Option<VideoView>;
 #[derive(Default)]
 struct RenderState {
     request: Request,
-    frame: Option<Result<Arc<RenderImage>>>,
+    frame: Option<Result<Picture>>,
     closed: bool,
 }
 
@@ -190,16 +190,16 @@ impl Renderer {
                     };
                     if context.updated() || previous != request {
                         // Retire hidden frames too, so delayed videos can still seek.
-                        let image = if let Some(view) = &request {
-                            render(&context, &mut pixels, view.width, view.height).map(|frame| {
-                                artwork::blur_frame(&frame, view.blur).unwrap_or(frame)
-                            })
-                        } else {
-                            render(&context, &mut pixels, 1, 1)
-                        };
+                        let view = request.unwrap_or(VideoView {
+                            width: 1,
+                            height: 1,
+                            ..Default::default()
+                        });
+                        let picture = render(&context, &mut pixels, view.width, view.height)
+                            .map(|frame| Picture::new(frame, view.blur));
                         let mut state = inbox.lock().unwrap();
-                        if state.request == request && (request.is_some() || image.is_err()) {
-                            state.frame = Some(image);
+                        if state.request == request && (request.is_some() || picture.is_err()) {
+                            state.frame = Some(picture);
                             owner.unpark();
                         }
                         previous = request;
@@ -213,7 +213,7 @@ impl Renderer {
         })
     }
 
-    fn frame(&self, request: Request) -> Result<Option<Arc<RenderImage>>> {
+    fn frame(&self, request: Request) -> Result<Option<Picture>> {
         let mut state = self.state.lock().unwrap();
         if state.request != request {
             state.request = request;

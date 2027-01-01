@@ -31,8 +31,7 @@ fn key_caps(keys: &'static str, cx: &Cx) -> Div {
 
 impl Music {
     fn dialog(&self, width: f32, cx: &Cx) -> Stateful<Div> {
-        surface("popup", cx)
-            .rounded(r(16.))
+        surface("popup", 16., cx)
             .p_0()
             .w(r(width.min(self.width() - 2. * MARGIN)))
             .max_h(r(self.height() - 2. * MARGIN))
@@ -148,8 +147,7 @@ impl Music {
                 _ => s.cache_bytes = 0,
             }
         };
-        self.dialog(360., cx)
-            .overflow_y_scroll()
+        let rows = scrolling()
             .p(r(20.))
             .child(div().flex_shrink_0().heading().child(title))
             .child(
@@ -168,7 +166,8 @@ impl Music {
                     .gap(r(8.))
                     .child(action("Cancel", "", cx, |s, _, _| s.popup = None))
                     .child(danger(action(verb, "", cx, confirmed), cx)),
-            )
+            );
+        self.dialog(360., cx).child(rows)
     }
 }
 

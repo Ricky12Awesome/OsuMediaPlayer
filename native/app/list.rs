@@ -482,9 +482,8 @@ impl Music {
     }
 
     pub(super) fn list(&self, w: &Window, cx: &Cx) -> Div {
-        let t = theme(cx);
         col()
-            .bg(t.panel)
+            .panel(cx)
             .px(r(self.gutter()))
             .pt(r(12.))
             .when(self.fullscreen, |d| d.pb(r(self.transport_inset())))

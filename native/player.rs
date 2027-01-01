@@ -4,13 +4,12 @@ pub(crate) mod probe;
 mod video;
 
 use crate::{
-    artwork::Blur,
+    artwork::{Blur, Picture},
     storyboard::{self, Storyboard},
 };
 use analysis::Analysis;
 use anyhow::Result;
 use ffi::{Mpv, PlaybackEvent, flag, number};
-use gpui::RenderImage;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -71,7 +70,7 @@ pub struct Player {
     audio: Option<Mpv>,
     video: Option<Video>,
     /// The video's latest frame, while it is visible.
-    frame: Option<Arc<RenderImage>>,
+    frame: Option<Picture>,
     storyboard: Option<Storyboard>,
     analysis_source: Option<PathBuf>,
     volume: f64,
@@ -301,7 +300,7 @@ impl Player {
     }
 
     /// What to show behind everything else. Returns None while that is just the artwork.
-    pub fn picture(&mut self, view: VideoView) -> Option<Arc<RenderImage>> {
+    pub fn picture(&mut self, view: VideoView) -> Option<Picture> {
         // A storyboard blurs the video together with what it draws on top.
         let composed = self.storyboard.as_ref().is_some_and(Storyboard::is_playing);
         let blur = if composed { Blur::default() } else { view.blur };
@@ -315,7 +314,7 @@ impl Player {
         let request = storyboard::Request {
             time: self.heard(),
             view,
-            video: video.clone(),
+            video: video.as_ref().map(|video| video.image.clone()),
         };
         let Some(storyboard) = &mut self.storyboard else {
             return video;
@@ -336,7 +335,7 @@ impl Player {
     }
 
     /// The video's next frame. Returns None until there is a fresh one.
-    fn video_frame(&mut self, view: VideoView) -> Option<Arc<RenderImage>> {
+    fn video_frame(&mut self, view: VideoView) -> Option<Picture> {
         match self.video.as_mut()?.frame(view) {
             Ok(frame) => frame,
             Err(error) => {

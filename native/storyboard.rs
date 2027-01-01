@@ -4,7 +4,11 @@ mod images;
 mod scene;
 mod timeline;
 
-use crate::{artwork, model::Asset, player::VideoView};
+use crate::{
+    artwork::{self, Picture},
+    model::Asset,
+    player::VideoView,
+};
 use anyhow::Result;
 use gpu::{Gpu, Texture};
 use gpui::{ImageId, RenderImage};
@@ -51,13 +55,13 @@ pub struct Request {
 pub struct Storyboard {
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
-    frame: Option<Arc<RenderImage>>,
+    frame: Option<Picture>,
 }
 
 #[derive(Default)]
 struct Shared {
     request: Mutex<Option<Request>>,
-    frame: Mutex<Option<Result<Arc<RenderImage>>>>,
+    frame: Mutex<Option<Result<Picture>>>,
     closed: AtomicBool,
 }
 
@@ -87,7 +91,7 @@ impl Storyboard {
 
     /// The latest frame. Returns None until there is one, which is never for songs that turn
     /// out to have no storyboard.
-    pub fn frame(&mut self, request: Request) -> Result<Option<Arc<RenderImage>>> {
+    pub fn frame(&mut self, request: Request) -> Result<Option<Picture>> {
         *self.shared.request.lock().unwrap() = Some(request);
         if let Some(worker) = &self.worker {
             worker.thread().unpark();
@@ -113,11 +117,7 @@ impl Drop for Storyboard {
     }
 }
 
-fn run(
-    source: &Arc<Source>,
-    shared: &Shared,
-    mut publish: impl FnMut(Arc<RenderImage>),
-) -> Result<()> {
+fn run(source: &Arc<Source>, shared: &Shared, mut publish: impl FnMut(Picture)) -> Result<()> {
     let scene = Scene::read(source, &shared.closed)?;
     let Some(scene) = scene.filter(|scene| !scene.sprites.is_empty()) else {
         return Ok(());
@@ -176,7 +176,7 @@ impl Artist {
     }
 
     /// Returns None when there is nothing new to see.
-    fn draw(&mut self, request: &Request) -> Result<Option<Arc<RenderImage>>> {
+    fn draw(&mut self, request: &Request) -> Result<Option<Picture>> {
         let view = request.view;
         if !(1..=8192).contains(&view.width) || !(1..=8192).contains(&view.height) {
             return Ok(None);
@@ -252,9 +252,7 @@ impl Artist {
         let pixels = self.gpu.draw(size, &quads, &batches)?;
         self.drawn = Some(drawn);
         let frame = artwork::frame(view.width, view.height, pixels)?;
-        Ok(Some(
-            artwork::blur_frame(&frame, view.blur).unwrap_or(frame),
-        ))
+        Ok(Some(Picture::new(frame, view.blur)))
     }
 }
 
@@ -407,11 +405,11 @@ mod tests {
         storyboard: &mut Storyboard,
         request: &Request,
         matches: impl Fn(&[[u8; 4]]) -> bool,
-    ) -> Arc<RenderImage> {
+    ) -> Picture {
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
             if let Some(frame) = storyboard.frame(request.clone()).unwrap()
-                && matches(frame.as_bytes(0).unwrap().as_chunks().0)
+                && matches(frame.image.as_bytes(0).unwrap().as_chunks().0)
             {
                 return frame;
             }
@@ -465,7 +463,7 @@ mod tests {
         request.time = 1.5;
         for _ in 0..20 {
             let same = storyboard.frame(request.clone()).unwrap().unwrap();
-            assert_eq!(same.id, frame.id);
+            assert_eq!(same.image.id, frame.image.id);
             thread::sleep(Duration::from_millis(2));
         }
         // Everything is over by now, and the video hides the background.
@@ -478,12 +476,20 @@ mod tests {
         request.view.blur = Blur {
             amount: 4.0,
             style: BlurStyle::Classic,
+            glass: 24.0,
             ..Blur::default()
         };
         request.time = 1.0;
-        wait(&mut storyboard, &request, |pixels| {
+        assert!(frame.glass.is_none());
+        let frame = wait(&mut storyboard, &request, |pixels| {
             (110..250).contains(&pixel(pixels, 138, 80)[2])
         });
+        // The panels show a copy of the sprites, not only of what is underneath.
+        let glass = frame.glass.unwrap();
+        let size = glass.size(0);
+        let at = size.height.0 / 4 * size.width.0 + size.width.0 / 4;
+        let [blue, _, red, _] = glass.as_bytes(0).unwrap().as_chunks::<4>().0[at as usize];
+        assert!(red > blue, "{red} {blue}");
     }
 
     #[test]

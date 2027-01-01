@@ -31,9 +31,7 @@ impl Music {
         self.sync_services();
     }
     pub(super) fn clear_video(&mut self, cx: &mut Cx) {
-        if let Some(old) = self.video.take() {
-            cx.drop_image(old, None);
-        }
+        glass::release(&mut self.video, cx);
     }
     pub(super) fn play(&mut self, at: usize, cx: &mut Cx) {
         if let Some(&index) = self.order.get(at) {
@@ -289,7 +287,7 @@ impl Music {
                 self.sync_services();
             }
         }
-        let id = |frame: &Option<Arc<RenderImage>>| frame.as_ref().map(|frame| frame.id);
+        let id = |picture: &Option<Picture>| picture.as_ref().map(|picture| picture.image.id);
         if id(&update.frame) != id(&self.video) {
             self.clear_video(cx);
             self.video = update.frame;

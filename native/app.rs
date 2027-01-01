@@ -1,6 +1,7 @@
 mod controls;
 #[cfg(test)]
 mod gallery;
+mod glass;
 mod import;
 mod interaction;
 mod layout;
@@ -21,7 +22,7 @@ pub use import::Startup;
 
 use crate::{
     Options,
-    artwork::{self, Theme, theme},
+    artwork::{self, Picture, Theme, theme},
     engine::{self, Command, Engine},
     input::TextInput,
     library,
@@ -33,6 +34,7 @@ use crate::{
     visualizer::{self, Chart, Visualizer},
 };
 use controls::*;
+use glass::Surface;
 use gpui::{prelude::*, *};
 use motion::{Control, animate, mix};
 use scroll::ScrollTarget;
@@ -136,8 +138,8 @@ pub struct Music {
     duration: f64,
     preview: Option<f32>,
     error: Option<String>,
-    video: Option<Arc<RenderImage>>,
-    hero: Option<Arc<RenderImage>>,
+    video: Option<Picture>,
+    hero: Option<Picture>,
     hero_task: Option<Task<()>>,
     thumbs: list::Thumbs,
     palette: Theme,

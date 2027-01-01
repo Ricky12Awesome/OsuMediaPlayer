@@ -53,11 +53,28 @@ pub struct Blur {
     pub amount: f32,
     pub style: BlurStyle,
     pub direction: Direction,
+    /// How much further the part behind the panels is blurred. Zero leaves it alone.
+    pub glass: f32,
 }
 
 impl Blur {
     fn enabled(self) -> bool {
         self.style != BlurStyle::None && self.amount.is_finite() && self.amount > 0.0
+    }
+}
+
+/// An image for the background, and the blurred copy of it that shows through the panels.
+#[derive(Clone)]
+pub struct Picture {
+    pub image: Arc<RenderImage>,
+    pub glass: Option<Arc<RenderImage>>,
+}
+
+impl Picture {
+    pub fn new(image: Arc<RenderImage>, blur: Blur) -> Self {
+        let image = blur_frame(&image, blur).unwrap_or(image);
+        let glass = glass_frame(&image, blur.glass);
+        Self { image, glass }
     }
 }
 
@@ -218,9 +235,9 @@ pub fn frame(width: u32, height: u32, bgra: Vec<u8>) -> Result<Arc<RenderImage>>
 }
 
 /// Fills the stage for songs without artwork.
-pub fn backdrop() -> Arc<RenderImage> {
+pub fn backdrop() -> Picture {
     static IMAGE: std::sync::OnceLock<Arc<RenderImage>> = std::sync::OnceLock::new();
-    IMAGE
+    let image = IMAGE
         .get_or_init(|| {
             render(RgbaImage::from_fn(192, 192, |x, y| {
                 let (x, y) = (x as f32 / 191., y as f32 / 191.);
@@ -243,10 +260,12 @@ pub fn backdrop() -> Arc<RenderImage> {
             }))
             .unwrap()
         })
-        .clone()
+        .clone();
+    // It is too smooth for a blur to make a difference.
+    Picture { image, glass: None }
 }
 
-pub fn load(path: &Path, blur: Blur) -> Option<(Arc<RenderImage>, Theme)> {
+pub fn load(path: &Path, blur: Blur) -> Option<(Picture, Theme)> {
     let mut image = decode(path)?;
     if image.width().max(image.height()) > 1920 {
         image = image.resize(1920, 1920, imageops::FilterType::Triangle);
@@ -254,7 +273,7 @@ pub fn load(path: &Path, blur: Blur) -> Option<(Arc<RenderImage>, Theme)> {
     let sample = into_rgba(image.resize_exact(64, 64, imageops::FilterType::Triangle));
     let theme = extract_theme(&sample).unwrap_or_default();
     let image = render(into_rgba(image))?;
-    Some((blur_frame(&image, blur).unwrap_or(image), theme))
+    Some((Picture::new(image, blur), theme))
 }
 
 /// The middle square of the artwork, which is all that a list row shows.
@@ -268,21 +287,53 @@ pub fn thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
 }
 
 /// Processes the first frame. Returns None when the caller can retain its original frame.
-pub fn blur_frame(image: &RenderImage, blur: Blur) -> Option<Arc<RenderImage>> {
+fn blur_frame(image: &RenderImage, blur: Blur) -> Option<Arc<RenderImage>> {
     if !blur.enabled() {
         return None;
     }
-    let size = image.size(0);
-    let (width, height) = (
-        u32::try_from(size.width.0).ok()?,
-        u32::try_from(size.height.0).ok()?,
-    );
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 8_300_000 {
+    let (source, width) = pixels(image)?;
+    if source.len() / 4 > 8_300_000 {
         return None;
     }
-    let pixels = blur_pixels(image.as_bytes(0)?, width as usize, blur);
-    let frame = ImageFrame::from_bgra(width, height, pixels, image.frame_duration(0)).ok()?;
-    Some(Arc::new(RenderImage::from_frames([frame])))
+    render_bgra(blur_pixels(source, width, blur), width)
+}
+
+/// The first frame's BGRA pixels and width, unless it is empty.
+fn pixels(image: &RenderImage) -> Option<(&[u8], usize)> {
+    let width = usize::try_from(image.size(0).width.0).ok()?;
+    let pixels = image.as_bytes(0)?;
+    (width > 0 && !pixels.is_empty()).then_some((pixels, width))
+}
+
+fn render_bgra(pixels: Vec<u8>, width: usize) -> Option<Arc<RenderImage>> {
+    let height = pixels.len() / 4 / width;
+    frame(width as u32, height as u32, pixels).ok()
+}
+
+/// A blurred copy that is smaller than the image, which a blur hides once both are drawn at
+/// the same size. That leaves so few pixels that a video can have one with every frame.
+fn glass_frame(image: &RenderImage, amount: f32) -> Option<Arc<RenderImage>> {
+    if !(amount.is_finite() && amount > 0.0) {
+        return None;
+    }
+    let (source, width) = pixels(image)?;
+    let height = source.len() / 4 / width;
+    // Artwork and video of any resolution look alike when they fill the same window.
+    let scale = (width as f32 / 1920.0).min(height as f32 / 1080.0);
+    let sigma = amount * scale;
+    // Strong blurs hide larger pixels. Under one pixel there is nothing to hide them.
+    let step = if sigma < 1.0 {
+        1
+    } else {
+        (sigma as usize / 2 + 2).min(16)
+    };
+    let (small, width) = shrink(source, width, step);
+    let blur = Blur {
+        amount: sigma / step as f32,
+        style: BlurStyle::Classic,
+        ..Blur::default()
+    };
+    render_bgra(blur_pixels(&small, width, blur), width)
 }
 
 #[derive(Default)]
@@ -421,6 +472,38 @@ fn hsl(hue: f32, saturation: f32, light: f32, alpha: f32) -> Hsla {
         l: light.round() / 100.0,
         a: alpha,
     }
+}
+
+/// Averages blocks of about `step` by `step` BGRA pixels. Returns the new pixels and width.
+fn shrink(source: &[u8], width: usize, step: usize) -> (Vec<u8>, usize) {
+    let source = source.as_chunks::<4>().0;
+    let height = source.len() / width;
+    let (columns, rows) = ((width / step).max(1), (height / step).max(1));
+    let mut small = vec![0; columns * rows * 4];
+    in_bands(&mut small, columns, |first, band| {
+        for (index, row) in band.chunks_exact_mut(columns * 4).enumerate() {
+            let y = first + index;
+            let lines = y * height / rows..(y + 1) * height / rows;
+            for (x, dest) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (left, right) = (x * width / columns, (x + 1) * width / columns);
+                let (mut sums, mut weight) = ([0; 3], 0);
+                for line in lines.clone() {
+                    for &[b, g, r, alpha] in &source[line * width..][left..right] {
+                        // The color of a transparent pixel is arbitrary.
+                        let alpha = u32::from(alpha);
+                        for (sum, channel) in sums.iter_mut().zip([b, g, r]) {
+                            *sum += u32::from(channel) * alpha;
+                        }
+                        weight += alpha;
+                    }
+                }
+                let [b, g, r] = sums.map(|sum| (sum / weight.max(1)) as u8);
+                let count = (lines.len() * (right - left)) as u32;
+                *dest = [b, g, r, (weight / count) as u8];
+            }
+        }
+    });
+    (small, columns)
 }
 
 /// Blurs BGRA pixels.
@@ -675,6 +758,7 @@ mod tests {
             amount: 2.0,
             style: BlurStyle::Directional,
             direction: Direction::Horizontal,
+            ..Blur::default()
         };
         let horizontal = blur_frame(&frame, blur).unwrap();
         let vertical = blur_frame(
@@ -723,6 +807,57 @@ mod tests {
         assert_eq!(dest, expected(1, 0));
         blur_columns(&source, &mut dest, width, radius as usize);
         assert_eq!(dest, expected(0, 1));
+    }
+
+    #[test]
+    fn glass_looks_the_same_at_every_resolution() {
+        let amount = 40.0;
+        // Black on the left and white on the right. Reads the color at a share of the width.
+        let glass = |width: u32, height: u32| {
+            let image = RgbaImage::from_fn(width, height, |x, _| {
+                let light = if x < width / 2 { 0 } else { 255 };
+                Rgba([light, light, light, 255])
+            });
+            let glass = glass_frame(&render(image).unwrap(), amount).unwrap();
+            let columns = glass.size(0).width.0 as usize;
+            assert!(columns <= width as usize / 8);
+            move |at: f32| {
+                let x = (at * columns as f32) as usize;
+                i32::from(glass.as_bytes(0).unwrap()[x * 4])
+            }
+        };
+        let (large, small) = (glass(1920, 1080), glass(960, 540));
+        for at in [0.0, 0.4, 0.48, 0.52, 0.6, 0.99] {
+            let (large, small) = (large(at), small(at));
+            assert!((large - small).abs() < 24, "{large} and {small} at {at}");
+        }
+        assert!(large(0.0) == 0 && large(0.99) == 255);
+        assert!(large(0.48) > 20 && large(0.52) < 235);
+    }
+
+    #[test]
+    fn glass_keeps_flat_colors_and_ignores_transparent_ones() {
+        let glass = |image: RgbaImage, amount| glass_frame(&render(image).unwrap(), amount);
+        for (width, height) in [(1, 1), (1, 900), (900, 1), (1300, 701)] {
+            let image = RgbaImage::from_fn(width, height, |x, y| {
+                if (x + y) % 2 == 0 {
+                    Rgba([200, 100, 0, 255])
+                } else {
+                    Rgba([0, 255, 0, 0])
+                }
+            });
+            for amount in [1.0, 9.0, 64.0] {
+                let glass = glass(image.clone(), amount).unwrap();
+                for &[b, g, r, alpha] in glass.as_bytes(0).unwrap().as_chunks::<4>().0 {
+                    let near = |a: u8, b: u8| a.abs_diff(b) <= 3;
+                    let hidden = alpha == 0;
+                    assert!(hidden || (near(b, 0) && near(g, 100) && near(r, 200)));
+                }
+            }
+        }
+        for amount in [0.0, -1.0, f32::NAN] {
+            assert!(glass(RgbaImage::new(40, 30), amount).is_none());
+        }
     }
 
     #[test]
@@ -776,7 +911,7 @@ mod tests {
         save(8193, 1);
         assert!(load(&path, Blur::default()).is_none());
         save(8192, 1);
-        let (image, _) = load(&path, Blur::default()).unwrap();
+        let (Picture { image, .. }, _) = load(&path, Blur::default()).unwrap();
         assert_eq!((image.size(0).width.0, image.size(0).height.0), (1920, 1));
         assert!(thumbnail(&path).is_some());
         save(300, 300);
@@ -805,7 +940,8 @@ mod tests {
         };
         let (frosted, second) = load(&path, blur).unwrap();
         assert_eq!(first, second);
-        assert_ne!(plain.as_bytes(0), frosted.as_bytes(0));
+        assert_ne!(plain.image.as_bytes(0), frosted.image.as_bytes(0));
+        assert!(plain.glass.is_none());
         std::fs::write(&path, b"invalid image").unwrap();
         assert!(thumbnail(&path).is_none());
     }
