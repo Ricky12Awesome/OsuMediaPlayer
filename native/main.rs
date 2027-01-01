@@ -2,6 +2,7 @@
 
 mod app;
 mod artwork;
+mod beatmap;
 mod debug;
 mod engine;
 mod input;

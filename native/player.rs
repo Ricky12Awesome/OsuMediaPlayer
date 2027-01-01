@@ -47,6 +47,19 @@ pub struct Snapshot {
     pub error: Option<PlaybackError>,
 }
 
+/// What can be heard at one moment.
+#[derive(Clone, Debug, Default)]
+pub struct Sound {
+    /// Where in the song that is. The position can stay behind for a whole decoder packet,
+    /// over 90 ms for WAV.
+    pub time: Option<f64>,
+    /// Linear FFT bins from 0 Hz to just below 22.05 kHz, scaled to 0–1. Empty while the
+    /// analysis catches up.
+    pub spectrum: Vec<f32>,
+    /// The mono samples around the playhead that they come from, scaled to -1–1.
+    pub waveform: Vec<f32>,
+}
+
 pub struct Player {
     muted: bool,
     // Release the visualizer's temporary audio before any device shutdown can stall.
@@ -283,23 +296,39 @@ impl Player {
         }
     }
 
-    /// Returns linear FFT bins from 0 Hz to just below 22.05 kHz, scaled to 0–1, and the
-    /// `size` mono PCM samples around the playhead they come from, scaled to -1–1.
-    pub fn signals(&mut self, size: usize) -> (Vec<f32>, Vec<f32>) {
-        self.update_analysis(size)
+    /// Analyzes `size` samples around the playhead.
+    pub fn sound(&mut self, size: usize) -> Sound {
+        if !self.loaded || self.eof {
+            return Sound::default();
+        }
+        let time = self.heard();
+        let (spectrum, waveform) = self
+            .update_analysis(time, size)
             .map_or_else(Default::default, |analysis| {
                 (analysis.spectrum(), analysis.waveform())
-            })
+            });
+        Sound {
+            time: Some(time),
+            spectrum,
+            waveform,
+        }
+    }
+
+    /// The clock of the audio output, falling back to the position during seeks and pause.
+    fn heard(&self) -> f64 {
+        self.audio
+            .as_ref()
+            .filter(|_| !self.paused)
+            .and_then(|audio| audio.number(c"audio-pts"))
+            .filter(|pts| *pts >= 0.0 && (*pts - self.position).abs() < 0.25)
+            .unwrap_or(self.position)
     }
 
     pub fn clear_analysis(&mut self) {
         self.analysis = None;
     }
 
-    fn update_analysis(&mut self, size: usize) -> Option<&mut Analysis> {
-        if !self.loaded || self.eof {
-            return None;
-        }
+    fn update_analysis(&mut self, seconds: f64, size: usize) -> Option<&mut Analysis> {
         if self.analysis.as_ref().is_none_or(|a| a.size() != size) {
             self.analysis = None;
             match Analysis::new(self.analysis_source.as_deref()?, size) {
@@ -310,15 +339,6 @@ impl Player {
                 }
             }
         }
-        // time-pos can stay fixed for an entire decoder packet (over 90 ms for WAV).
-        // Sample at the audio output clock, falling back during seeks and pause.
-        let seconds = self
-            .audio
-            .as_ref()
-            .filter(|_| !self.paused)
-            .and_then(|audio| audio.number(c"audio-pts"))
-            .filter(|pts| *pts >= 0.0 && (*pts - self.position).abs() < 0.25)
-            .unwrap_or(self.position);
         if let Err(error) = self.analysis.as_mut()?.update(seconds, self.duration) {
             self.analysis_source = None;
             self.analysis = None;

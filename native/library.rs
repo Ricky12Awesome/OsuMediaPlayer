@@ -122,7 +122,7 @@ fn file_stamp(path: &Path) -> std::io::Result<[u64; 7]> {
 }
 
 // Change the version whenever Song or Library is stored differently.
-const CACHE: &str = "realm-songs-v4.bin";
+const CACHE: &str = "realm-songs-v5.bin";
 const CACHES: &str = "realm-songs-";
 
 pub fn cache_file(dir: &Path) -> PathBuf {

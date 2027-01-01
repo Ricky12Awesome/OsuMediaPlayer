@@ -82,7 +82,11 @@ fn muted_fixture_playback() {
             return false;
         }
         assert!(snapshot.paused);
-        let (spectrum, wave) = player.signals(2048);
+        let Sound {
+            spectrum,
+            waveform: wave,
+            ..
+        } = player.sound(2048);
         wave.len() == 2048
             && wave.iter().any(|sample| sample.abs() > 0.01)
             && spectrum.len() == 1024
@@ -91,7 +95,11 @@ fn muted_fixture_playback() {
             && (0.08..0.17).contains(&spectrum[10])
     });
     wait(&mut player, |player, _| {
-        let (bins, samples) = player.signals(8192);
+        let Sound {
+            spectrum: bins,
+            waveform: samples,
+            ..
+        } = player.sound(8192);
         samples.len() == 8192 && bins.len() == 4096 && (0.08..0.17).contains(&bins[41])
     });
     player.load(&audio, Some(&video), -2.0, 0.0, false);
@@ -152,11 +160,13 @@ fn visualizer_tracks_audio_through_video_and_analysis_window_changes() {
     // WAV packets in the fixture span multiple display frames.
     let (audio, video) = (fixture("audio", ".wav"), fixture("video", ".flv"));
     player.load(&audio, Some(&video), 0., 0., true);
-    wait(&mut player, |player, _| !player.signals(8192).1.is_empty());
+    wait(&mut player, |player, _| {
+        !player.sound(8192).waveform.is_empty()
+    });
     player.seek(7.3);
     wait(&mut player, |player, state| {
         let _ = frame(player, 160, 90);
-        (state.position - 7.3).abs() < 0.05 && !player.signals(8192).1.is_empty()
+        (state.position - 7.3).abs() < 0.05 && !player.sound(8192).waveform.is_empty()
     });
     let view = VideoView {
         width: 192,
@@ -178,7 +188,11 @@ fn visualizer_tracks_audio_through_video_and_analysis_window_changes() {
             assert_eq!(image.as_bytes(0).unwrap().len(), 192 * 108 * 4);
             frames += 1;
         }
-        let (bins, wave) = player.signals(8192);
+        let Sound {
+            spectrum: bins,
+            waveform: wave,
+            ..
+        } = player.sound(8192);
         assert_eq!(bins.len(), 4096, "lost FFT at {}", state.position);
         assert!(
             wave.iter().any(|v| v.abs() > 0.01),
@@ -198,7 +212,7 @@ fn visualizer_tracks_audio_through_video_and_analysis_window_changes() {
     player.set_paused(true);
     player.seek(0.5);
     wait(&mut player, |player, state| {
-        (state.position - 0.5).abs() < 0.05 && !player.signals(8192).1.is_empty()
+        (state.position - 0.5).abs() < 0.05 && !player.sound(8192).waveform.is_empty()
     });
 }
 
@@ -253,10 +267,12 @@ fn visualizer_survives_a_seek_during_a_decode() {
         // Abandon the first window at a different point of its decode each time.
         player.clear_analysis();
         player.seek(0.5);
-        player.signals(2048);
+        player.sound(2048);
         thread::sleep(Duration::from_micros(round * 200));
         player.seek(9.2);
-        wait(&mut player, |player, _| !player.signals(2048).0.is_empty());
+        wait(&mut player, |player, _| {
+            !player.sound(2048).spectrum.is_empty()
+        });
     }
 }
 

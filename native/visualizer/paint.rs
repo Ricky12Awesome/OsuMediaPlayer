@@ -1,4 +1,4 @@
-use super::{LinePosition, Mode, Settings, Style, signal::Frame};
+use super::{LinePosition, Mode, Settings, Style, chart::Wave, signal::Frame};
 use gpui::{
     Bounds, FillOptions, FillRule, Hsla, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Point,
     Rgba, StrokeOptions, Window, linear_color_stop, linear_gradient, point, px,
@@ -20,20 +20,15 @@ pub(super) fn draw(
     if bounds.is_empty() {
         return;
     }
-    let pulse = if reduced {
-        0.0
-    } else {
-        (frame.beat.max(frame.bass * 0.25) * settings.bass_impact / 100.0
-            + frame.beat * settings.beat_impact / 100.0)
-            .min(1.0)
-    };
+    let [pulse, light] = [frame.pulse, frame.light].map(|v| if reduced { 0.0 } else { v });
     let angle = if reduced { 0.0 } else { angle };
     let figure = Figure::new(bounds, settings, frame, angle, pulse, window.scale_factor());
 
     // A beat lightens the colors.
     let colors = colors.map(|color| {
         let Rgba { r, g, b, a } = color.into();
-        let [r, g, b] = [r, g, b].map(|channel| channel + (1.0 - channel) * pulse * 0.5);
+        let light = light.min(1.0) * 0.5;
+        let [r, g, b] = [r, g, b].map(|channel| channel + (1.0 - channel) * light);
         Hsla::from(Rgba { r, g, b, a })
     });
     let gradient_angle = if !settings.style.is_line() {
@@ -44,8 +39,8 @@ pub(super) fn draw(
         90.0
     };
     // One path for everything keeps overlapping shapes from adding up to darker spots.
-    let mut layer = |spread: f32, alpha: f32| {
-        if let Ok(path) = figure.path(spread).build() {
+    let mut layer = |path: PathBuilder, alpha: f32| {
+        if let Ok(path) = path.build() {
             let [first, last] = colors.map(|color| color.opacity(alpha));
             window.paint_path(
                 path,
@@ -58,14 +53,18 @@ pub(super) fn draw(
         }
     };
     // Approximate a soft halo with translucent expanded copies.
-    let glow = settings.glow / 100.0;
+    let glow = settings.glow / 100.0 * (1.0 + 0.6 * light + 0.6 * frame.lift.max(0.0));
     if glow > 0.0 {
         let spread = (1.0 + glow * 14.0) * figure.unit;
         for (radius, alpha) in [(2.0, 0.05), (1.0, 0.08), (0.4, 0.18)] {
-            layer(radius * spread, alpha * glow);
+            layer(figure.path(radius * spread), alpha * glow);
         }
     }
-    layer(0.0, 1.0);
+    for wave in frame.waves.iter().filter(|wave| wave.strength > 0.0) {
+        let alpha = wave.strength * (1.0 - wave.progress).powf(1.5);
+        layer(figure.wave(wave), alpha);
+    }
+    layer(figure.path(0.0), 1.0);
 }
 
 struct Figure<'a> {
@@ -101,7 +100,9 @@ impl<'a> Figure<'a> {
         let width = f32::from(bounds.size.width);
         let height = f32::from(bounds.size.height);
         let size = width.min(height);
-        let boom = 1.0 + pulse * settings.boom * 0.009;
+        let boom = 1.0 + (pulse * 0.009 - frame.tension * 0.004) * settings.boom;
+        // Intense parts make for bigger hits, with as much room between them as ever.
+        let lift = 1.0 + 0.7 * frame.lift * if frame.lift > 0.0 { 0.3 + pulse } else { 1.0 };
         let scale = settings.scale / 100.0;
         let unit = (size / 480.0).clamp(0.5, 1.0);
         Self {
@@ -114,7 +115,7 @@ impl<'a> Figure<'a> {
                 width * settings.position_x / 100.0,
                 height * settings.position_y / 100.0,
             ],
-            length: size * settings.bar_length / 100.0 * boom,
+            length: size * settings.bar_length / 100.0 * boom * lift,
             thickness: settings.line_thickness * unit,
             gap: settings.gap * unit,
             offset: settings.center_offset / 100.0,
@@ -209,7 +210,30 @@ impl<'a> Figure<'a> {
         builder
     }
 
-    fn line(&self, spread: f32) -> PathBuilder {
+    /// A shockwave on its way from the figure outwards. It gets thinner as it spreads.
+    fn wave(&self, wave: &Wave) -> PathBuilder {
+        let traveled = 1.0 - (1.0 - wave.progress).powi(2);
+        let distance = traveled * self.width.min(self.height) * 0.45 * self.scale;
+        let mut builder = stroke((6.0 * (1.0 - wave.progress)).max(1.0) * self.unit);
+        if self.settings.style.is_line() {
+            let baseline = self.baseline();
+            let sides: &[f32] = match self.settings.line_position {
+                LinePosition::MiddleHorizontal | LinePosition::MiddleVertical => &[1.0, -1.0],
+                _ => &[1.0],
+            };
+            for side in sides {
+                builder.move_to(self.along(&baseline, 0.0, distance * side));
+                builder.line_to(self.along(&baseline, baseline.span, distance * side));
+            }
+        } else {
+            let radius = self.radius + distance;
+            let points = (0..64).map(|i| self.polar(radius, 0.0, i as f32 / 64.0 * TAU));
+            closed_curve(&mut builder, points);
+        }
+        builder
+    }
+
+    fn baseline(&self) -> Baseline {
         let placement = self.settings.line_position;
         let vertical = placement.is_vertical();
         let (dimension, cross, center, anchor) = if vertical {
@@ -217,9 +241,8 @@ impl<'a> Figure<'a> {
         } else {
             (self.width, self.height, self.center[0], self.center[1])
         };
-        let half = self.thickness * 0.5;
-        let margin = half + self.length * self.offset;
-        let (baseline, direction) = match placement {
+        let margin = self.thickness * 0.5 + self.length * self.offset;
+        let (position, direction) = match placement {
             LinePosition::Top | LinePosition::Left => (anchor - cross * 0.5 + margin, 1.0),
             LinePosition::Bottom | LinePosition::Right => (anchor + cross * 0.5 - margin, -1.0),
             LinePosition::MiddleHorizontal => (anchor, -1.0),
@@ -227,15 +250,34 @@ impl<'a> Figure<'a> {
         };
         let span =
             dimension * (1.0 - 2.0 * self.settings.line_padding / 100.0) * self.scale * self.boom;
-        let start = center - span * 0.5;
-        let at = |along: f32, across: f32| {
-            let across = baseline + across * direction;
-            self.at(if vertical {
-                [across, start + along]
-            } else {
-                [start + along, across]
-            })
-        };
+        Baseline {
+            vertical,
+            position,
+            direction,
+            start: center - span * 0.5,
+            span,
+        }
+    }
+
+    fn along(&self, line: &Baseline, along: f32, across: f32) -> Point<Pixels> {
+        let across = line.position + across * line.direction;
+        self.at(if line.vertical {
+            [across, line.start + along]
+        } else {
+            [line.start + along, across]
+        })
+    }
+
+    fn line(&self, spread: f32) -> PathBuilder {
+        let half = self.thickness * 0.5;
+        let baseline = self.baseline();
+        let Baseline {
+            vertical,
+            start,
+            span,
+            ..
+        } = baseline;
+        let at = |along: f32, across: f32| self.along(&baseline, along, across);
 
         let wire = self.settings.style == Style::WireLine || self.settings.mode == Mode::Waveform;
         if self.settings.style == Style::RippleLine {
@@ -268,12 +310,7 @@ impl<'a> Figure<'a> {
             let trace = &self.frame.trace[..self.settings.bar_count];
             let slot = span / trace.len() as f32;
             let height = |value: f32| value * self.length * 0.5;
-            let mut builder = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
-                line_width: (self.thickness * 1.5).max(1.0) + spread * 2.0,
-                line_cap: LineCap::Round,
-                line_join: LineJoin::Round,
-                ..Default::default()
-            }));
+            let mut builder = stroke((self.thickness * 1.5).max(1.0) + spread * 2.0);
             // Samples sit at slot centers, with flat extensions to both ends.
             builder.move_to(at(0.0, height(trace[0])));
             let centers = trace
@@ -323,6 +360,24 @@ impl<'a> Figure<'a> {
     fn subdivisions(&self, slot: f32) -> usize {
         (self.settings.resolution / 25).min((slot / MIN_SLOT).ceil() as usize)
     }
+}
+
+/// Where the bars of a line stand and which way they point.
+struct Baseline {
+    vertical: bool,
+    position: f32,
+    direction: f32,
+    start: f32,
+    span: f32,
+}
+
+fn stroke(line_width: f32) -> PathBuilder {
+    PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+        line_width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    }))
 }
 
 /// Overlapping bars unite instead of canceling each other out.

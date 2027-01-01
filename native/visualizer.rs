@@ -1,17 +1,17 @@
+mod chart;
 mod paint;
 mod settings;
 mod signal;
 
+pub use chart::Chart;
 pub use settings::{
     ColorMode, FFT_SIZES, FRAME_RATES, FrequencyRange, FrequencyScale, LinePosition, Mode,
     RESOLUTIONS, Settings, Style,
 };
 
-use gpui::{AnyElement, App, Hsla, IntoElement, Styled, canvas, rgb};
-use std::{
-    f32::consts::TAU,
-    time::{Duration, Instant},
-};
+use crate::engine::Sound;
+use gpui::{AnyElement, App, Hsla, Instant, IntoElement, Styled, canvas, rgb};
+use std::{f32::consts::TAU, time::Duration};
 
 #[derive(Default)]
 pub struct Visualizer {
@@ -25,6 +25,8 @@ pub struct Visualizer {
 }
 
 const FADE_SECONDS: f32 = 0.25;
+/// Roughly how long a frame takes from the engine to the screen.
+const DISPLAY_DELAY: f64 = 0.016;
 
 #[derive(Default)]
 struct FrameClock {
@@ -58,13 +60,13 @@ impl FrameClock {
 
 impl Visualizer {
     /// Draws over the whole parent. It fades out once playback stops, then draws nothing and
-    /// requests no more frames. Spectrum bins are DC-first and evenly spaced up to 22.05 kHz.
+    /// requests no more frames.
     pub fn render(
         &mut self,
         settings: &Settings,
         playing: bool,
-        spectrum: &[f32],
-        waveform: &[f32],
+        sound: &Sound,
+        chart: &Chart,
         theme: [Hsla; 2],
         cx: &App,
     ) -> Option<AnyElement> {
@@ -80,13 +82,17 @@ impl Visualizer {
         }
         let settings = self.settings.as_ref()?.1.clone();
         let reduced = settings.respect_reduced_motion && cx.reduce_motion();
-        if let Some(dt) = self
-            .clock
-            .advance(Instant::now(), settings.max_fps, changed)
-        {
-            self.signal.update(&settings, spectrum, waveform, dt);
-            self.angle =
-                (self.angle + settings.rotation_speed.to_radians() * dt.min(0.1)).rem_euclid(TAU);
+        let now = cx.background_executor().now();
+        if let Some(dt) = self.clock.advance(now, settings.max_fps, changed) {
+            let time = sound
+                .time
+                .filter(|_| settings.follow_map && !reduced && chart.is_timed());
+            let moment = time.map(|t| chart.at(t + DISPLAY_DELAY, !settings.style.is_line()));
+            self.signal
+                .update(&settings, sound, chart.beat_seconds(), moment.as_ref(), dt);
+            // The beat pushes a rotation along.
+            let speed = settings.rotation_speed.to_radians() * (1.0 + self.signal.frame.pulse);
+            self.angle = (self.angle + speed * dt.min(0.1)).rem_euclid(TAU);
             let step = if reduced { 1.0 } else { dt / FADE_SECONDS };
             self.presence = if playing {
                 (self.presence + step).min(1.0)
@@ -141,12 +147,17 @@ mod tests {
         let text = gpui_platform::current_text_system();
         let mut cx = HeadlessAppContext::new(text);
         let mut visualizer = Visualizer::default();
-        let mut render = |playing: bool, reduced: bool, settings: &Settings| {
-            let spectrum: &[f32] = if playing { &[0.5; 1024] } else { &[] };
+        let mut render = |wait: u64, playing: bool, reduced: bool, settings: &Settings| {
+            let sound = Sound {
+                spectrum: vec![0.5; if playing { 1024 } else { 0 }],
+                ..Sound::default()
+            };
             let theme = [rgb(0xff0000).into(); 2];
+            cx.advance_clock(Duration::from_millis(wait));
             cx.update(|cx| {
                 cx.set_reduce_motion(reduced);
-                let drawn = visualizer.render(settings, playing, spectrum, &[], theme, cx);
+                let chart = Chart::default();
+                let drawn = visualizer.render(settings, playing, &sound, &chart, theme, cx);
                 (drawn.is_some(), visualizer.presence)
             })
         };
@@ -154,28 +165,25 @@ mod tests {
             max_fps: 0,
             ..Settings::default()
         };
-        assert_eq!(render(false, false, &settings), (false, 0.0));
-        let (drawn, first) = render(true, false, &settings);
+        assert_eq!(render(0, false, false, &settings), (false, 0.0));
+        let (drawn, first) = render(0, true, false, &settings);
         assert!(drawn && first > 0.0 && first < 1.0);
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(render(true, false, &settings), (true, 1.0));
-        std::thread::sleep(Duration::from_millis(20));
-        let (drawn, fading) = render(false, false, &settings);
+        assert_eq!(render(300, true, false, &settings), (true, 1.0));
+        let (drawn, fading) = render(20, false, false, &settings);
         assert!(drawn && fading < 1.0);
-        std::thread::sleep(Duration::from_millis(300));
-        render(false, false, &settings);
-        assert_eq!(render(false, false, &settings), (false, 0.0));
+        render(300, false, false, &settings);
+        assert_eq!(render(0, false, false, &settings), (false, 0.0));
 
         // Reduced motion skips the fade, and turning it off hides it at once.
-        assert_eq!(render(true, true, &settings), (true, 1.0));
-        render(false, true, &settings);
-        assert_eq!(render(false, true, &settings), (false, 0.0));
-        render(true, true, &settings);
+        assert_eq!(render(0, true, true, &settings), (true, 1.0));
+        render(0, false, true, &settings);
+        assert_eq!(render(0, false, true, &settings), (false, 0.0));
+        render(0, true, true, &settings);
         let off = Settings {
             enabled: false,
             ..settings
         };
-        assert_eq!(render(true, true, &off), (false, 0.0));
+        assert_eq!(render(0, true, true, &off), (false, 0.0));
     }
 
     #[test]
@@ -219,7 +227,8 @@ mod tests {
         let mut visualizer = Visualizer::default();
         let mut render = || {
             cx.update(|cx| {
-                visualizer.render(&settings, true, &[0.5; 1024], &[], [Hsla::default(); 2], cx);
+                let (sound, chart) = Default::default();
+                visualizer.render(&settings, true, &sound, &chart, [Hsla::default(); 2], cx);
             });
             visualizer.clock.sampled_at
         };

@@ -28,7 +28,7 @@ A library worker opens a Realm Core read transaction with creation and file form
 
 Preferences live under `OsuMediaPlayer/player.json` in the OS configuration directory. Favorites and visualizer settings can be exported and imported as JSON files through Settings.
 
-The audio clock drives a separate local libmpv video decoder, including map offsets. The visualizer uses a separate mono PCM decode in bounded eight-second windows in a temporary directory. The worker drops these files when analysis ends. The runtime uses the system libmpv client API version 2.
+The audio clock drives a separate local libmpv video decoder, including map offsets. The visualizer uses a separate mono PCM decode in bounded eight-second windows in a temporary directory. The worker drops these files when analysis ends. The beatmap file supplies its beats, notes and highlights: the picked difficulty's, or the hardest one's. Without a usable file, beats are heard in the sound, guided by the BPM. The runtime uses the system libmpv client API version 2.
 
 ## Isolated testing
 
