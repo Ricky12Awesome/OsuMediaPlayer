@@ -1,6 +1,9 @@
-use crate::artwork::Picture;
-use crate::player::{Player, Snapshot};
 pub(crate) use crate::player::{Sound, VideoView};
+use crate::{
+    artwork::Picture,
+    player::{Player, Snapshot},
+    storyboard::Source,
+};
 use gpui::ImageId;
 use std::{
     path::PathBuf,
@@ -16,6 +19,7 @@ pub(crate) enum Command {
         audio: PathBuf,
         video: Option<PathBuf>,
         offset: f64,
+        storyboard: Option<Arc<Source>>,
         start: f64,
         paused: bool,
     },
@@ -23,6 +27,7 @@ pub(crate) enum Command {
         path: Option<PathBuf>,
         offset: f64,
     },
+    Storyboard(Option<Arc<Source>>),
     Pause(bool),
     Stop,
     Seek(f64),
@@ -33,7 +38,7 @@ pub(crate) enum Command {
 pub struct Update {
     pub generation: u64,
     pub state: Snapshot,
-    pub visible: bool,
+    /// The video or storyboard, if any is showing.
     pub frame: Option<Picture>,
     pub sound: Sound,
 }
@@ -51,6 +56,7 @@ pub(crate) struct View {
 struct Pending {
     transport: Option<Command>,
     video: Option<(Option<PathBuf>, f64)>,
+    storyboard: Option<Option<Arc<Source>>>,
     pause: Option<bool>,
     seek: Option<f64>,
     volume: Option<f64>,
@@ -65,6 +71,7 @@ impl Pending {
             (command @ (Command::Load { .. } | Command::Stop), transport) => {
                 *transport = Some(command);
                 self.video = None;
+                self.storyboard = None;
                 self.pause = None;
                 self.seek = None;
             }
@@ -79,9 +86,13 @@ impl Pending {
                 *video = path;
                 *old = offset;
             }
+            (Command::Storyboard(source), Some(Command::Load { storyboard, .. })) => {
+                *storyboard = source;
+            }
             (Command::Pause(pause), Some(Command::Load { paused, .. })) => *paused = pause,
             (Command::Seek(seconds), Some(Command::Load { start, .. })) => *start = seconds,
             (Command::Video { path, offset }, _) => self.video = Some((path, offset)),
+            (Command::Storyboard(source), _) => self.storyboard = Some(source),
             (Command::Pause(paused), _) => self.pause = Some(paused),
             (Command::Seek(seconds), _) => self.seek = Some(seconds),
             (Command::Volume(volume), _) => self.volume = Some(volume),
@@ -179,7 +190,6 @@ struct Worker {
     player: Player,
     generation: u64,
     view: View,
-    frame: Option<Picture>,
 }
 
 impl Worker {
@@ -188,7 +198,6 @@ impl Worker {
             player: Player::new(muted),
             generation: 0,
             view: View::default(),
-            frame: None,
         }
     }
 
@@ -203,20 +212,19 @@ impl Worker {
             }
             self.view = view;
         }
-        if pending.transport.is_some() || pending.video.is_some() {
-            self.frame = None;
-        }
         match pending.transport {
             Some(Command::Load {
                 generation,
                 audio,
                 video,
                 offset,
+                storyboard,
                 start,
                 paused,
             }) => {
                 self.generation = generation;
                 player.load(&audio, video.as_deref(), offset, start, paused);
+                player.set_storyboard(storyboard);
             }
             Some(Command::Stop) => player.stop(),
             _ => {}
@@ -230,18 +238,14 @@ impl Worker {
         if let Some((path, offset)) = pending.video {
             player.set_video(path.as_deref(), offset);
         }
+        if let Some(source) = pending.storyboard {
+            player.set_storyboard(source);
+        }
     }
 
     fn update(&mut self) -> Update {
         let state = self.player.tick();
-        let view = self.view.video;
-        let rendered = self.player.video_frame(view);
-        let visible = view.width != 0 && view.height != 0 && self.player.video_visible();
-        if !visible {
-            self.frame = None;
-        } else if rendered.is_some() {
-            self.frame = rendered;
-        }
+        let frame = self.player.picture(self.view.video);
         let sound = if self.view.fft_size > 0 && !state.paused {
             self.player.sound(self.view.fft_size)
         } else {
@@ -250,8 +254,7 @@ impl Worker {
         Update {
             generation: self.generation,
             state,
-            visible,
-            frame: self.frame.clone(),
+            frame,
             sound,
         }
     }
@@ -262,7 +265,7 @@ struct Outbox {
     sender: async_channel::Sender<Update>,
     unread: async_channel::Receiver<Update>,
     // What the window shows, to stay silent while nothing changes.
-    last: Option<(Snapshot, bool, Option<ImageId>)>,
+    last: Option<(Snapshot, Option<ImageId>)>,
 }
 
 impl Outbox {
@@ -283,11 +286,7 @@ impl Outbox {
             error: None,
             ..update.state
         };
-        let current = (
-            steady,
-            update.visible,
-            update.frame.as_ref().map(|frame| frame.image.id),
-        );
+        let current = (steady, update.frame.as_ref().map(|frame| frame.image.id));
         if !always && !event && self.last.as_ref() == Some(&current) {
             return;
         }
@@ -318,7 +317,6 @@ mod tests {
                 position,
                 ..Snapshot::default()
             },
-            visible: false,
             frame: None,
             sound: Sound::default(),
         }
@@ -379,6 +377,7 @@ mod tests {
             audio: "audio".into(),
             video: Some("video".into()),
             offset: 1.0,
+            storyboard: None,
             start: 2.0,
             paused: false,
         }
@@ -397,12 +396,15 @@ mod tests {
             path: None,
             offset: 3.0,
         });
+        let source = Arc::new(Source::default());
+        pending.push(Command::Storyboard(Some(source.clone())));
         let expected = Pending {
             transport: Some(Command::Load {
                 generation: 7,
                 audio: "audio".into(),
                 video: None,
                 offset: 3.0,
+                storyboard: Some(source),
                 start: 9.0,
                 paused: true,
             }),
@@ -457,6 +459,7 @@ mod tests {
             audio,
             video: Some(dir.path().join("missing-video")),
             offset: 0.0,
+            storyboard: None,
             start: 0.0,
             paused: true,
         });
@@ -475,7 +478,7 @@ mod tests {
         };
         let paused = wait(&|update| update.state.error.is_some());
         assert!(paused.state.paused);
-        assert!(!paused.visible);
+        assert!(paused.frame.is_none());
         assert!(paused.sound.time.is_none() && paused.sound.spectrum.is_empty());
         engine.send(Command::View(View {
             fft_size: 2048,

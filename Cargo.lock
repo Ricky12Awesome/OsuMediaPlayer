@@ -4306,6 +4306,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "bincode",
+ "bytemuck",
  "chrono",
  "dirs",
  "discord-rich-presence",
@@ -4327,6 +4328,7 @@ dependencies = [
  "tempfile",
  "unicode-normalization",
  "unicode-segmentation",
+ "wgpu",
 ]
 
 [[package]]

@@ -1,5 +1,6 @@
 //! The context menu of a song.
 use super::*;
+use anyhow::{Context as _, Result};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::app) enum Submenu {
@@ -16,7 +17,12 @@ const PARENTS: [(&str, Submenu); 2] = [("Copy", Submenu::Copy), ("Open", Submenu
 #[derive(Clone)]
 enum Target {
     Text(String),
-    File { path: PathBuf, name: String },
+    File {
+        path: PathBuf,
+        name: String,
+    },
+    /// The text in a file.
+    Contents(PathBuf),
     Open(PathBuf),
     Url(String),
 }
@@ -59,6 +65,7 @@ impl Music {
                 self.prefs.background(song),
             ),
             (["Video", "Video path"], video),
+            (["Storyboard", "Storyboard path"], song.storyboard.as_ref()),
         ]
         .map(|(labels, asset)| {
             let path = asset.and_then(|asset| media_path(&self.root, &asset.hash));
@@ -81,8 +88,12 @@ impl Music {
                     .into_iter()
                     .flat_map(|([file, location], path, name)| {
                         let shown = path.as_ref().map(|path| path.display().to_string());
+                        let target = |path| match file {
+                            "Storyboard" => Target::Contents(path),
+                            _ => Target::File { path, name },
+                        };
                         [
-                            (file, path.map(|path| Target::File { path, name })),
+                            (file, path.map(target)),
                             (location, shown.map(Target::Text)),
                         ]
                     })
@@ -165,21 +176,31 @@ impl Music {
                 return cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
             Target::Url(url) => return cx.open_url(&url),
-            Target::File { path, name } => cx
-                .background_executor()
-                .spawn(async move { crate::debug::copy_media(&path, &name) }),
-            Target::Open(path) => cx
-                .background_executor()
-                .spawn(async move { open::that_detached(path).map_err(Into::into) }),
+            Target::File { path, name } => cx.background_executor().spawn(async move {
+                crate::debug::copy_media(&path, &name)?;
+                Ok(None)
+            }),
+            Target::Contents(path) => cx.background_executor().spawn(async move {
+                let bytes =
+                    std::fs::read(&path).with_context(|| format!("Opening {}", path.display()))?;
+                Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+            }),
+            Target::Open(path) => cx.background_executor().spawn(async move {
+                open::that_detached(path)?;
+                Ok(None)
+            }),
         };
         cx.spawn(async move |this, cx| {
-            if let Err(error) = job.await {
-                let _ = this.update(cx, |s, cx| {
+            let result: Result<Option<String>> = job.await;
+            let _ = this.update(cx, |s, cx| match result {
+                Ok(Some(text)) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                Ok(None) => {}
+                Err(error) => {
                     // The alternate form includes the cause.
                     s.error = Some(format!("{error:#}"));
                     cx.notify();
-                });
-            }
+                }
+            });
         })
         .detach();
     }

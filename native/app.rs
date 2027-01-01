@@ -401,13 +401,17 @@ impl Music {
     /// Applies a change to the preferences, then refreshes whatever depends on it.
     fn set(&mut self, cx: &mut Cx, change: impl FnOnce(&mut Preferences)) {
         let art = self.prefs.background_blur();
-        let (videos, debug) = (self.prefs.videos, self.prefs.debug);
+        let (videos, storyboards) = (self.prefs.videos, self.prefs.storyboards);
+        let debug = self.prefs.debug;
         change(&mut self.prefs);
         if self.prefs.background_blur() != art {
             self.reload_art(cx);
         }
         if self.prefs.videos != videos {
             self.update_video(cx);
+        }
+        if self.prefs.storyboards != storyboards {
+            self.update_storyboard();
         }
         if self.prefs.debug != debug {
             self.load_debug(cx);

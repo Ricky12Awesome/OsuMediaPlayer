@@ -3,11 +3,17 @@ mod ffi;
 pub(crate) mod probe;
 mod video;
 
-use crate::artwork::Picture;
+use crate::{
+    artwork::{Blur, Picture},
+    storyboard::{self, Storyboard},
+};
 use analysis::Analysis;
 use anyhow::Result;
 use ffi::{Mpv, PlaybackEvent, flag, number};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use video::Video;
 pub(crate) use video::VideoView;
 
@@ -63,6 +69,9 @@ pub struct Player {
     analysis: Option<Analysis>,
     audio: Option<Mpv>,
     video: Option<Video>,
+    /// The video's latest frame, while it is visible.
+    frame: Option<Picture>,
+    storyboard: Option<Storyboard>,
     analysis_source: Option<PathBuf>,
     volume: f64,
     position: f64,
@@ -92,6 +101,8 @@ impl Player {
             analysis: None,
             audio: None,
             video: None,
+            frame: None,
+            storyboard: None,
             analysis_source: None,
             volume,
             position: 0.0,
@@ -164,12 +175,24 @@ impl Player {
 
     pub fn set_video(&mut self, video: Option<&Path>, offset: f64) {
         self.video = None;
+        self.frame = None;
         let Some(path) = video.filter(|_| self.audio.is_some()) else {
             return;
         };
         match Video::new(path, offset, self.position) {
             Ok(video) => self.video = Some(video),
             Err(error) => self.warn(format!("Video setup: {error:#}")),
+        }
+    }
+
+    pub fn set_storyboard(&mut self, source: Option<Arc<storyboard::Source>>) {
+        self.storyboard = None;
+        let Some(source) = source.filter(|_| self.audio.is_some()) else {
+            return;
+        };
+        match Storyboard::new(source) {
+            Ok(storyboard) => self.storyboard = Some(storyboard),
+            Err(error) => self.warn(format!("Storyboard: {error:#}")),
         }
     }
 
@@ -276,13 +299,43 @@ impl Player {
         }
     }
 
-    /// Whether the current audio time falls within the video. Clear retained
-    /// images when this becomes false, since frame() only returns fresh images.
-    pub fn video_visible(&self) -> bool {
+    /// What to show behind everything else. Returns None while that is just the artwork.
+    pub fn picture(&mut self, view: VideoView) -> Option<Picture> {
+        // A storyboard blurs the video together with what it draws on top.
+        let composed = self.storyboard.as_ref().is_some_and(Storyboard::is_playing);
+        let blur = if composed { Blur::default() } else { view.blur };
+        let fresh = self.video_frame(VideoView { blur, ..view });
+        if !self.video_visible() {
+            self.frame = None;
+        } else if fresh.is_some() {
+            self.frame = fresh;
+        }
+        let video = self.frame.clone();
+        let request = storyboard::Request {
+            time: self.heard(),
+            view,
+            video: video.as_ref().map(|video| video.image.clone()),
+        };
+        let Some(storyboard) = &mut self.storyboard else {
+            return video;
+        };
+        match storyboard.frame(request) {
+            Ok(frame) => frame.or(video),
+            Err(error) => {
+                self.storyboard = None;
+                self.warn(format!("Storyboard: {error:#}"));
+                video
+            }
+        }
+    }
+
+    /// Whether the current audio time falls within the video.
+    fn video_visible(&self) -> bool {
         self.video.as_ref().is_some_and(Video::visible)
     }
 
-    pub fn video_frame(&mut self, view: VideoView) -> Option<Picture> {
+    /// The video's next frame. Returns None until there is a fresh one.
+    fn video_frame(&mut self, view: VideoView) -> Option<Picture> {
         match self.video.as_mut()?.frame(view) {
             Ok(frame) => frame,
             Err(error) => {

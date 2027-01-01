@@ -122,7 +122,7 @@ fn file_stamp(path: &Path) -> std::io::Result<[u64; 7]> {
 }
 
 // Change the version whenever Song or Library is stored differently.
-const CACHE: &str = "realm-songs-v5.bin";
+const CACHE: &str = "realm-songs-v6.bin";
 const CACHES: &str = "realm-songs-";
 
 pub fn cache_file(dir: &Path) -> PathBuf {
@@ -215,6 +215,15 @@ mod tests {
         assert_eq!(background.name, "set-1/background.png");
         let video = coral.video.as_ref().unwrap();
         assert_eq!(video.file.name, "set-1/video.mp4");
+
+        let emerald = cold.songs.iter();
+        let mut emerald = emerald.filter(|song| song.storyboard.is_some());
+        let emerald = emerald.next().filter(|_| emerald.next().is_none());
+        let images = emerald.unwrap().images.iter();
+        assert_eq!(
+            images.map(|image| image.name.as_str()).collect::<Vec<_>>(),
+            ["background.png", "sb/square.png"]
+        );
 
         let azure = cold.songs.iter().find(|song| song.title == "Azure Orbit");
         let azure = azure.unwrap();

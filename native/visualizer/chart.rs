@@ -133,7 +133,7 @@ impl Chart {
     pub fn read(path: &Path, bpm: f64) -> io::Result<Self> {
         let mut source = Source::default();
         beatmap::sections(path, |section, line| {
-            source.line(section, line);
+            source.line(section, line.trim_start());
             ControlFlow::Continue(())
         })?;
         Ok(source.chart(bpm))
