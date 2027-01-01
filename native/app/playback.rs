@@ -27,8 +27,7 @@ impl Music {
         self.playing = false;
         self.position = 0.;
         self.clear_video(cx);
-        self.spectrum.clear();
-        self.waveform.clear();
+        self.sound = Default::default();
         self.sync_services();
     }
     pub(super) fn clear_video(&mut self, cx: &mut Cx) {
@@ -60,6 +59,9 @@ impl Music {
         };
         let before = media(self);
         change(self);
+        if self.started {
+            self.load_chart(cx);
+        }
         let after = media(self);
         if before == after {
             return;
@@ -73,6 +75,28 @@ impl Music {
             self.update_video(cx);
         }
         self.load_debug(cx);
+    }
+    /// Reads the map that the visualizer follows, unless it already has.
+    pub(super) fn load_chart(&mut self, cx: &mut Cx) {
+        let Some(song) = self.song() else { return };
+        let map = self.prefs.charted(song);
+        let file = map.map(|map| map.file.clone());
+        if file.is_some() && self.chart_file == file {
+            return;
+        }
+        let bpm = map.map(|map| map.bpm).filter(|bpm| *bpm > 0.);
+        let bpm = bpm.unwrap_or(song.bpm);
+        let path = map.and_then(|map| media_path(&self.root, &map.file));
+        self.chart_file = file;
+        self.chart = Chart::tempo(bpm);
+        self.chart_task = path.map(|path| {
+            cx.spawn(async move |this, cx| {
+                let read = async move { Chart::read(&path, bpm) };
+                if let Ok(chart) = cx.background_executor().spawn(read).await {
+                    let _ = this.update(cx, |this, _| this.chart = chart);
+                }
+            })
+        });
     }
     pub(super) fn update_video(&mut self, cx: &mut Cx) {
         self.clear_video(cx);
@@ -118,6 +142,7 @@ impl Music {
             self.debug.timestamps.clear();
             self.visualizer = Default::default();
         }
+        self.load_chart(cx);
         self.selected = self.order.iter().position(|i| *i == index);
         if let Some(at) = self.selected {
             self.scroll.scroll_to_item(at, ScrollStrategy::Center);
@@ -246,8 +271,7 @@ impl Music {
             self.clear_video(cx);
             self.video = Some(frame);
         }
-        self.spectrum = update.spectrum;
-        self.waveform = update.waveform;
+        self.sound = update.sound;
         if state.ended {
             self.step(false, true, cx);
         }

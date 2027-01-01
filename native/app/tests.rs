@@ -1,4 +1,6 @@
-use super::{Music, Options, Popup, Sort, menus::Submenu, prefs::CaptionPosition, visualizer};
+use super::{
+    Chart, Music, Options, Popup, Sort, menus::Submenu, prefs::CaptionPosition, visualizer,
+};
 use gpui::{
     Bounds, ElementId, Focusable, HeadlessAppContext as Headless, InputEvent, KeyDownEvent,
     Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
@@ -850,6 +852,12 @@ fn settings_only_offer_what_has_an_effect() {
 
     p.press("Shape");
     assert!(!shown("edit-Bars / bumps-0") && shown("Shape"));
+    p.press("Position");
+    p.press("Motion");
+    assert!(shown("slider-Note impact-0") && shown("slider-Shockwaves-0"));
+    p.press("Follow the map");
+    p.read(|s| assert!(!s.prefs.visualizer.follow_map));
+    assert!(!shown("slider-Note impact-0") && !shown("slider-Shockwaves-0"));
     p.press("Audio visualizer");
     p.read(|s| assert!(!s.prefs.visualizer.enabled));
     assert!(!shown("Shape") && !shown("Style") && shown("Import"));
@@ -1201,7 +1209,9 @@ fn render_fixture() -> anyhow::Result<()> {
         s.toggle(cx);
     });
     let wait = Instant::now();
-    while !p.read(|s| s.video.is_none() && s.waveform.iter().any(|sample| sample.abs() > 0.01)) {
+    while !p
+        .read(|s| s.video.is_none() && s.sound.waveform.iter().any(|sample| sample.abs() > 0.01))
+    {
         assert!(
             wait.elapsed().as_secs() < 5,
             "No audio signal from muted libmpv playback"
@@ -1231,6 +1241,32 @@ fn render_fixture() -> anyhow::Result<()> {
         assert!(green > 10, "{name} did not paint onto the stage");
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn the_visualizer_follows_the_picked_map() {
+    let mut p = Player::open(1440., 920.);
+    let play = |p: &mut Player, title: &str| {
+        p.update(|s, _, cx| {
+            let at = s.order.iter().position(|&i| s.songs[i].title == title);
+            s.play(at.unwrap(), cx);
+        });
+        p.draw();
+        p.draw();
+    };
+    play(&mut p, "Azure Orbit");
+    let hardest = p.read(|s| s.chart.clone());
+    assert_ne!(hardest, Chart::tempo(150.));
+    p.press(("map", 0usize));
+    p.draw();
+    let easiest = p.read(|s| s.chart.clone());
+    assert!(easiest != hardest && easiest != Chart::tempo(150.));
+    // This map has no timing, which leaves only the tempo that osu! lists.
+    play(&mut p, "Quiet Sky");
+    p.read(|s| assert_eq!(s.chart, Chart::tempo(170.)));
+    play(&mut p, "Azure Orbit");
+    p.read(|s| assert_eq!(s.chart, easiest));
 }
 
 #[test]

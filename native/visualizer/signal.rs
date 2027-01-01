@@ -1,14 +1,29 @@
-use super::{FrequencyRange, FrequencyScale, Mode, Settings};
+use super::{
+    FrequencyRange, FrequencyScale, Mode, Settings,
+    chart::{MAX_WAVES, Moment, Wave},
+};
+use crate::engine::Sound;
 
 const MAX_BARS: usize = 256;
 const NYQUIST_HZ: f32 = 22_050.0;
+/// How much further than the sound itself the bars rise and drop when it changes.
+const PUNCH: [f32; 2] = [0.6, 1.2];
+/// What counts as loud adapts to the song within this many seconds.
+const LOUDNESS_SECONDS: f32 = 10.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct Frame {
     pub bars: [f32; MAX_BARS],
     pub trace: [f32; MAX_BARS],
-    pub bass: f32,
-    pub beat: f32,
+    /// How far beats and notes swell the figure.
+    pub pulse: f32,
+    /// How far beats alone lighten it. Runs of notes are fast enough to flicker.
+    pub light: f32,
+    /// How far it draws together before a highlight of the song.
+    pub tension: f32,
+    /// How intense this part of the song is, from below 0 for a calm one up to 1.
+    pub lift: f32,
+    pub waves: [Wave; MAX_WAVES],
 }
 
 impl Default for Frame {
@@ -16,26 +31,55 @@ impl Default for Frame {
         Self {
             bars: [0.0; MAX_BARS],
             trace: [0.0; MAX_BARS],
-            bass: 0.0,
-            beat: 0.0,
+            pulse: 0.0,
+            light: 0.0,
+            tension: 0.0,
+            lift: 0.0,
+            waves: Default::default(),
         }
     }
 }
 
-#[derive(Default)]
 pub(super) struct Signal {
     pub frame: Frame,
-    previous_bass: f32,
-    bass_average: f32,
-    beat_age: Option<f32>,
+    /// The bars and the trace before any notes touch them.
+    bars: [f32; MAX_BARS],
+    trace: [f32; MAX_BARS],
+    /// What each band has recently been like.
+    average: [f32; MAX_BARS],
+    loudness: Level,
+    bass: Level,
+    onsets: Onsets,
+}
+
+impl Default for Signal {
+    fn default() -> Self {
+        Self {
+            frame: Frame::default(),
+            bars: [0.0; MAX_BARS],
+            trace: [0.0; MAX_BARS],
+            average: [0.0; MAX_BARS],
+            loudness: Level::new(0.05),
+            bass: Level::new(0.15),
+            onsets: Onsets::default(),
+        }
+    }
 }
 
 impl Signal {
-    /// Moves the levels towards what is playing. Empty input counts as silence.
-    pub fn update(&mut self, settings: &Settings, spectrum: &[f32], waveform: &[f32], dt: f32) {
-        let gain = settings.sensitivity;
+    /// Moves the levels towards what is playing. An empty sound counts as silence. `beat` is
+    /// the length of one, if known, and `moment` what a map says about this part of the song.
+    pub fn update(
+        &mut self,
+        settings: &Settings,
+        sound: &Sound,
+        beat: Option<f32>,
+        moment: Option<&Moment>,
+        dt: f32,
+    ) {
+        self.follow(settings, sound, dt);
         let bass = band(
-            spectrum,
+            &sound.spectrum,
             &FrequencyRange {
                 min: 30.0,
                 max: 180.0,
@@ -44,19 +88,50 @@ impl Signal {
             0,
             1,
         );
-        self.frame.bass = (bass * gain).tanh();
-        self.beat_age = self.beat_age.map(|age| age + dt);
-        if bass > 0.15
-            && bass - self.previous_bass > 0.04
-            && bass > self.bass_average * 1.2
-            && self.beat_age.is_none_or(|age| age >= 0.14)
-        {
-            self.beat_age = Some(0.0);
-        }
-        self.bass_average += (bass - self.bass_average) * (dt / 0.5).min(1.0);
-        self.previous_bass = bass;
-        self.frame.beat = self.beat_age.map_or(0.0, |age| (1.0 - age / 0.3).max(0.0));
+        let heard = self.onsets.update(bass, beat, dt);
+        let kick = self.bass.update(bass, dt);
+        let loudness = self.loudness.update(power(&sound.waveform), dt);
 
+        // The map knows when something happens, the sound how much of it there is. While the
+        // sound is not analyzed yet, after seeking, the map has to do.
+        let loudness = if sound.time.is_some() && sound.waveform.is_empty() {
+            0.5
+        } else {
+            (loudness * 2.0).min(1.0)
+        };
+        let (mut strike, mut note, mut lift, mut tension) = (heard, 0.0, 0.0, 0.0);
+        self.frame.waves = Default::default();
+        if let Some(moment) = moment {
+            let parts = settings.section_impact / 100.0;
+            let beat = moment.beat * (0.6 + 0.4 * kick) * (0.85 + 0.15 * moment.kiai);
+            strike = (beat * loudness).max(1.25 * moment.drop * parts);
+            note = 0.5 * moment.note * loudness * settings.note_impact / 100.0;
+            lift = (moment.energy - 0.4) * parts;
+            tension = moment.tension * parts;
+            self.frame.waves = moment.waves.map(|wave| Wave {
+                strength: wave.strength * loudness * settings.shockwaves / 100.0,
+                ..wave
+            });
+        }
+        let bass = (bass * settings.sensitivity).tanh();
+        let pulse = |strike: f32| {
+            let pulse =
+                strike.max(bass * 0.25) * settings.bass_impact + strike * settings.beat_impact;
+            (pulse / 100.0).min(1.25)
+        };
+        fall(&mut self.frame.pulse, pulse(strike.max(note)), dt);
+        fall(&mut self.frame.light, pulse(strike), dt);
+        fall(&mut self.frame.tension, tension, dt);
+        smooth(&mut self.frame.lift, lift, dt, 0.2);
+        self.touch(settings, moment, 0.5 + 0.5 * loudness);
+    }
+
+    /// Follows the sound alone.
+    fn follow(&mut self, settings: &Settings, sound: &Sound, dt: f32) {
+        let Sound {
+            spectrum, waveform, ..
+        } = sound;
+        let gain = settings.sensitivity;
         let count = settings.bar_count;
         let bands = if settings.mirror {
             count.div_ceil(2)
@@ -75,6 +150,18 @@ impl Signal {
             }
             Mode::Waveform => {}
             Mode::Energy => targets[..bands].fill(power(waveform)),
+        }
+        if settings.mode != Mode::Waveform {
+            for (target, average) in targets[..bands].iter_mut().zip(&mut self.average) {
+                // Music today is about equally loud throughout. Its changes are what moves.
+                let level = *target;
+                if *average == 0.0 {
+                    *average = level;
+                }
+                let change = level - *average;
+                *target = (level + change * PUNCH[usize::from(change < 0.0)]).max(0.0);
+                *average += (level - *average) * -(-dt / 0.35).exp_m1();
+            }
         }
 
         let trace_len = waveform.len().min(1024);
@@ -107,13 +194,121 @@ impl Signal {
                 target
             };
             let duration = settings.responsiveness_ms / 1000.0;
-            smooth(&mut self.frame.bars[i], target, dt, duration);
-            smooth(&mut self.frame.trace[i], trace, dt, duration);
+            smooth(&mut self.bars[i], target, dt, duration);
+            smooth(&mut self.trace[i], trace, dt, duration);
         }
         // Bars that a higher count adds later rise from the baseline.
-        self.frame.bars[count..].fill(0.0);
-        self.frame.trace[count..].fill(0.0);
+        self.bars[count..].fill(0.0);
+        self.trace[count..].fill(0.0);
+        self.average[bands..].fill(0.0);
     }
+
+    /// Pushes the bars out where the map has its notes.
+    fn touch(&mut self, settings: &Settings, moment: Option<&Moment>, strength: f32) {
+        self.frame.bars = self.bars;
+        self.frame.trace = self.trace;
+        let strength = 0.7 * strength * settings.note_impact / 100.0;
+        let Some(moment) = moment.filter(|_| strength > 0.0) else {
+            return;
+        };
+        let round = !settings.style.is_line();
+        // The first bar of a circle sits at its starting angle.
+        let start = if round {
+            settings.rotation / 360.0
+        } else {
+            0.0
+        };
+        let count = settings.bar_count;
+        for i in 0..count {
+            let bar = (i as f32 + 0.5) / count as f32;
+            let mut rest = 1.0;
+            for touch in moment.touches.iter().filter(|touch| touch.strength > 0.0) {
+                let reach = 2.0 * touch.width.max(0.75 / count as f32);
+                let near = |bar: f32| {
+                    let mut distance = (bar + start - touch.at).abs();
+                    if round {
+                        distance = distance.rem_euclid(1.0);
+                        distance = distance.min(1.0 - distance);
+                    }
+                    (1.0 - (distance / reach).powi(2)).max(0.0).powi(2)
+                };
+                let near = if settings.mirror {
+                    near(bar).max(near(1.0 - bar))
+                } else {
+                    near(bar)
+                };
+                rest *= 1.0 - (near * touch.strength * strength).min(1.0);
+            }
+            let bar = &mut self.frame.bars[i];
+            *bar = 1.0 - (1.0 - *bar) * rest;
+            let trace = &mut self.frame.trace[i];
+            *trace = if settings.mode == Mode::Waveform {
+                (*trace * (3.0 - 2.0 * rest)).clamp(-1.0, 1.0)
+            } else {
+                *bar
+            };
+        }
+    }
+}
+
+/// Measures something against the loudest it has recently been.
+struct Level {
+    peak: f32,
+    floor: f32,
+    value: f32,
+}
+
+impl Level {
+    /// Anything quieter than `floor` never counts as loud.
+    fn new(floor: f32) -> Self {
+        Self {
+            peak: floor,
+            floor,
+            value: 0.0,
+        }
+    }
+
+    fn update(&mut self, input: f32, dt: f32) -> f32 {
+        self.peak = (self.peak * (-dt / LOUDNESS_SECONDS).exp())
+            .max(self.floor)
+            .max(input);
+        self.value = (self.value * (-dt / 0.2).exp()).max(input / self.peak);
+        self.value
+    }
+}
+
+/// Finds beats by ear, for songs without a map that has them.
+#[derive(Default)]
+struct Onsets {
+    previous: f32,
+    average: f32,
+    age: Option<f32>,
+}
+
+impl Onsets {
+    /// The strength of the last beat, falling from 1 to 0. The tempo tells apart a beat from
+    /// what follows it.
+    fn update(&mut self, bass: f32, beat: Option<f32>, dt: f32) -> f32 {
+        let apart = beat.map_or(0.14, |beat| (beat * 0.45).clamp(0.14, 0.3));
+        let length = beat.map_or(0.3, |beat| (beat * 0.6).clamp(0.2, 0.45));
+        self.age = self.age.map(|age| age + dt);
+        if bass > 0.15
+            && bass - self.previous > 0.04
+            && bass > self.average * 1.2
+            && self.age.is_none_or(|age| age >= apart)
+        {
+            self.age = Some(0.0);
+        }
+        self.average += (bass - self.average) * (dt / 0.5).min(1.0);
+        self.previous = bass;
+        self.age.map_or(0.0, |age| (1.0 - age / length).max(0.0))
+    }
+}
+
+/// Rises at once. A map can end a beat at any time, for example with a pause, so this
+/// limits how fast it falls.
+fn fall(value: &mut f32, target: f32, dt: f32) {
+    *value = (*value * (-dt / 0.06).exp()).max(target);
 }
 
 fn sample_value(value: f32) -> f32 {
@@ -145,7 +340,7 @@ fn smooth(value: &mut f32, target: f32, dt: f32, duration: f32) {
         *value = target;
         return;
     }
-    let speed = if target > *value { 3.0 } else { 2.0 };
+    let speed = if target > *value { 6.0 } else { 2.2 };
     let fraction = -(-dt * speed / duration).exp_m1();
     *value += (target - *value) * fraction;
 }
@@ -222,6 +417,16 @@ fn band(spectrum: &[f32], range: &FrequencyRange, log: bool, index: usize, count
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::visualizer::chart::Touch;
+
+    fn update(signal: &mut Signal, settings: &Settings, bins: &[f32], wave: &[f32], dt: f32) {
+        let sound = Sound {
+            time: None,
+            spectrum: bins.into(),
+            waveform: wave.into(),
+        };
+        signal.update(settings, &sound, None, None, dt);
+    }
 
     #[test]
     fn waveform_mirror_keeps_signed_trace_and_reverse_flips_it() {
@@ -235,13 +440,13 @@ mod tests {
             ..Settings::default()
         };
         let wave = [-0.8, -0.2, 0.1, 0.4, 0.7];
-        signal.update(&settings, &[], &wave, 0.0);
+        update(&mut signal, &settings, &[], &wave, 0.0);
         assert_eq!(
             &signal.frame.trace[..9],
             &[-0.8, -0.2, 0.1, 0.4, 0.7, 0.4, 0.1, -0.2, -0.8]
         );
         settings.reverse = true;
-        signal.update(&settings, &[], &wave, 0.0);
+        update(&mut signal, &settings, &[], &wave, 0.0);
         assert_eq!(
             &signal.frame.trace[..9],
             &[0.7, 0.4, 0.1, -0.2, -0.8, -0.2, 0.1, 0.4, 0.7]
@@ -324,10 +529,10 @@ mod tests {
             let mut signal = Signal::default();
             let dt = 1.0 / fps as f32;
             for _ in 0..fps / 10 {
-                signal.update(&settings, &[0.2; 1024], &[0.2; 2048], dt);
+                update(&mut signal, &settings, &[0.2; 1024], &[0.2; 2048], dt);
             }
             for _ in 0..(fps as f32 * seconds) as usize {
-                signal.update(&settings, &[], &[], dt);
+                update(&mut signal, &settings, &[], &[], dt);
             }
             signal.frame
         };
@@ -340,7 +545,96 @@ mod tests {
         }
         let rest = after(60, 1.0);
         assert!(rest.bars.iter().chain(&rest.trace).all(|v| v.abs() < 0.001));
-        assert_eq!((rest.beat, rest.bass), (0.0, 0.0));
+        assert!(rest.pulse < 0.001);
+    }
+
+    #[test]
+    fn map_beats_need_music_and_grow_with_it() {
+        let settings = Settings::default();
+        let moment = Moment {
+            beat: 1.0,
+            note: 1.0,
+            energy: 0.4,
+            ..Moment::default()
+        };
+        let pulse = |bass: f32, loudness: f32| {
+            let mut signal = Signal::default();
+            let sound = |level: f32, bass: f32| Sound {
+                time: Some(0.0),
+                spectrum: vec![bass; 1024],
+                waveform: vec![level; 2048],
+            };
+            // The song has been loud before.
+            signal.update(&settings, &sound(0.5, 0.5), None, None, 1.0);
+            for _ in 0..60 {
+                signal.update(&settings, &sound(loudness, bass), None, None, 1.0 / 60.0);
+            }
+            signal.update(
+                &settings,
+                &sound(loudness, bass),
+                None,
+                Some(&moment),
+                1.0 / 60.0,
+            );
+            signal.frame.pulse
+        };
+        let (silent, quiet, loud) = (pulse(0.0, 0.0), pulse(0.05, 0.05), pulse(0.5, 0.5));
+        assert!(silent < 0.02, "{silent}");
+        assert!(quiet > silent && loud > 2.0 * quiet, "{quiet} {loud}");
+    }
+
+    #[test]
+    fn notes_push_out_the_bars_beside_them() {
+        let mut settings = Settings {
+            bar_count: 64,
+            mirror: false,
+            rotation: 0.0,
+            ..Settings::default()
+        };
+        let mut moment = Moment::default();
+        moment.touches[0] = Touch {
+            at: 0.25,
+            width: 0.05,
+            strength: 1.0,
+        };
+        let pushed = |settings: &Settings, moment: &Moment| {
+            let mut signal = Signal::default();
+            let silence = Sound {
+                time: Some(0.0),
+                ..Sound::default()
+            };
+            signal.update(settings, &silence, None, Some(moment), 0.016);
+            let bars = signal.frame.bars[..64].iter().enumerate();
+            let pushed: Vec<_> = bars
+                .filter(|(_, bar)| **bar > 0.2)
+                .map(|(i, _)| i)
+                .collect();
+            pushed
+        };
+        assert_eq!(pushed(&settings, &moment), (13..=18).collect::<Vec<_>>());
+        // A circle starts elsewhere, and wraps around.
+        settings.rotation = 90.0;
+        assert_eq!(pushed(&settings, &moment), [0, 1, 2, 61, 62, 63]);
+        settings.style = crate::visualizer::Style::Line;
+        settings.mirror = true;
+        let both: Vec<_> = (13..=18).chain(45..=50).collect();
+        assert_eq!(pushed(&settings, &moment), both);
+        settings.note_impact = 0.0;
+        assert!(pushed(&settings, &moment).is_empty());
+    }
+
+    #[test]
+    fn the_tempo_keeps_echoes_from_counting_as_beats() {
+        // Every beat of 0.5 seconds has an echo 0.18 seconds later.
+        let beats = |tempo| {
+            let mut onsets = Onsets::default();
+            let strikes = (0..240).filter(|i| {
+                let bass = f32::from([0, 1, 11, 12].contains(&(i % 30))) * 0.6;
+                onsets.update(bass, tempo, 1.0 / 60.0) == 1.0
+            });
+            strikes.count()
+        };
+        assert_eq!((beats(None), beats(Some(0.5))), (16, 8));
     }
 
     #[test]
@@ -350,10 +644,10 @@ mod tests {
             bar_count: 256,
             ..Settings::default()
         };
-        signal.update(&settings, &[0.5; 1024], &[], 1.0);
+        update(&mut signal, &settings, &[0.5; 1024], &[], 1.0);
         assert!(signal.frame.bars[255] > 0.0);
         settings.bar_count = 8;
-        signal.update(&settings, &[0.5; 1024], &[], 1.0);
+        update(&mut signal, &settings, &[0.5; 1024], &[], 1.0);
         assert!(signal.frame.bars[7] > 0.0);
         assert!(signal.frame.bars[8..].iter().all(|v| *v == 0.0));
     }

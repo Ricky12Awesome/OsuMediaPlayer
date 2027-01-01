@@ -109,10 +109,13 @@ fn apply(cx: &mut HeadlessAppContext, win: Win, token: &str) {
                             let f = i as f32;
                             (0.55 / (1. + f / 30.)) * (0.6 + 0.4 * (f * 0.37).sin().abs())
                         };
-                        s.spectrum = (0..1024).map(bin).collect();
-                        s.waveform = (0..2048)
-                            .map(|i| 0.5 * (i as f32 * 0.03).sin() * (i as f32 * 0.004).cos())
-                            .collect();
+                        s.sound = super::engine::Sound {
+                            time: Some(s.position),
+                            spectrum: (0..1024).map(bin).collect(),
+                            waveform: (0..2048)
+                                .map(|i| 0.5 * (i as f32 * 0.03).sin() * (i as f32 * 0.004).cos())
+                                .collect(),
+                        };
                     }
                     // One visualizer setting by its saved name, such as vis=style:wire-line.
                     "vis" => {
@@ -215,7 +218,7 @@ fn gallery() -> anyhow::Result<()> {
         // Let the visualizer's smoothing reach its level.
         if win.update(&mut cx, |s, _, _| s.playing)? {
             for _ in 0..12 {
-                std::thread::sleep(Duration::from_millis(17));
+                cx.advance_clock(Duration::from_millis(17));
                 draw(&mut cx, win);
             }
         }

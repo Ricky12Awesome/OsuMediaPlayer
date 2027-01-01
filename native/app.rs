@@ -30,7 +30,7 @@ use crate::{
     query::{self, Query},
     queue::Queue,
     services::Services,
-    visualizer::{self, Visualizer},
+    visualizer::{self, Chart, Visualizer},
 };
 use controls::*;
 use gpui::{prelude::*, *};
@@ -142,8 +142,11 @@ pub struct Music {
     thumbs: list::Thumbs,
     palette: Theme,
     visualizer: Visualizer,
-    spectrum: Vec<f32>,
-    waveform: Vec<f32>,
+    sound: engine::Sound,
+    /// What the visualizer knows about the current song, and the map file that says so.
+    chart: Chart,
+    chart_file: Option<String>,
+    chart_task: Option<Task<()>>,
     debug: stage::DebugPanel,
     save_task: Option<Task<()>>,
     view: Option<engine::View>,
@@ -322,8 +325,10 @@ impl Music {
             thumbs: Default::default(),
             palette: Theme::default(),
             visualizer: Default::default(),
-            spectrum: vec![],
-            waveform: vec![],
+            sound: Default::default(),
+            chart: Default::default(),
+            chart_file: None,
+            chart_task: None,
             debug: Default::default(),
             save_task: None,
             view: None,

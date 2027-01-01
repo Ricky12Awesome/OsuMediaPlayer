@@ -93,6 +93,39 @@ async function storeAsset(
   return { filename, hash };
 }
 
+const tempo = (index: number) => 110 + index * 20;
+
+/** A map with a note every `step` beats and a highlight in its second half. */
+function beatmap(
+  audio: string,
+  video: string,
+  bpm: number,
+  step: number,
+): string {
+  const beat = 60000 / bpm;
+  const highlight = Math.round(8 * beat);
+  const notes = Array.from(
+    { length: Math.floor(9000 / (beat * step)) },
+    (_, index) =>
+      `${(index * 128) % 512},192,${Math.round(index * beat * step)},1,${index % 8 ? 0 : 4}`,
+  );
+  return `osu file format v14
+
+[General]
+AudioFilename: ${audio}
+
+[Events]
+Video,0,"${video}"
+
+[TimingPoints]
+0,${beat},4,2,0,100,1,0
+${highlight},-100,4,2,0,100,0,1
+
+[HitObjects]
+${notes.join("\n")}
+`;
+}
+
 async function generateSongs(): Promise<FixtureSong[]> {
   const songs: FixtureSong[] = [];
   for (const [index, item] of cases.entries()) {
@@ -125,14 +158,20 @@ async function generateSongs(): Promise<FixtureSong[]> {
           stars: 2 + index,
           file: await storeAsset(
             `${prefix}/map.osu`,
-            `osu file format v14\n\n[General]\nAudioFilename: audio.${item.audio}\n\n[Events]\nVideo,0,"video.${item.video}"\n`,
+            beatmap(
+              `audio.${item.audio}`,
+              `video.${item.video}`,
+              tempo(index),
+              0.5,
+            ),
           ),
         },
       ],
     });
   }
 
-  // One set has several difficulties. The hardest has artwork of its own.
+  // One set has several difficulties. The hardest has artwork of its own, and the easiest
+  // fewer notes.
   const [coral, , azure] = songs;
   const [{ file }] = azure.maps;
   azure.maps = [
@@ -143,10 +182,17 @@ async function generateSongs(): Promise<FixtureSong[]> {
       background: { ...coral.background!, filename: "set-3/insane.png" },
     },
     { name: "Hard", stars: 4, file },
-    { name: "Easy", stars: 2, file },
+    {
+      name: "Easy",
+      stars: 2,
+      file: await storeAsset(
+        "set-3/easy.osu",
+        beatmap("audio.wav", "video.flv", tempo(2), 2),
+      ),
+    },
   ];
 
-  // A fourth song covers a valid map with audio but no optional art or video.
+  // A fourth song covers a map with audio but no art, video, timing or notes.
   songs.push({
     title: "Quiet Sky",
     color: "none",
@@ -192,7 +238,7 @@ function beatmapSet(song: FixtureSong, index: number): object {
         Status: 0,
         OnlineID: 900001 + index,
         Length: 10000,
-        BPM: 110 + index * 20,
+        BPM: tempo(index),
         StarRating: stars,
         LastLocalUpdate: added,
         Metadata: {

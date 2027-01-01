@@ -326,6 +326,11 @@ impl Preferences {
         let hash = self.picked_maps.get(&song.id)?;
         song.maps.iter().find(|map| map.hash == *hash)
     }
+    /// The map the visualizer follows. The hardest one keeps closest to the music, so it
+    /// stands in until one is picked.
+    pub fn charted<'a>(&self, song: &'a Song) -> Option<&'a Map> {
+        self.picked(song).or(song.maps.last())
+    }
     pub fn background<'a>(&self, song: &'a Song) -> Option<&'a Asset> {
         let own = self.picked(song).and_then(|map| map.background.as_ref());
         own.or(song.background.as_ref())
@@ -348,13 +353,12 @@ impl Preferences {
             "This file is not a supported export for these settings."
         );
         if visualizer {
-            let defaults = serde_json::to_value(visualizer::Settings::default())?;
+            // Settings that an earlier version did not have yet keep their defaults.
+            let known = serde_json::to_value(visualizer::Settings::default())?;
             ensure!(
-                doc["settings"].as_object().is_some_and(|values| defaults
+                doc["settings"]
                     .as_object()
-                    .unwrap()
-                    .keys()
-                    .all(|key| values.contains_key(key))),
+                    .is_some_and(|values| values.keys().any(|key| known.get(key).is_some())),
                 "The visualizer file contains invalid settings."
             );
             self.visualizer = lenient(&doc["settings"]);
@@ -411,6 +415,15 @@ mod tests {
         let bytes = serde_json::to_vec(&p.export(true)).unwrap();
         p.import(true, &bytes).unwrap();
         assert!(p.import(false, &bytes).is_err());
+        // An earlier version exported the settings that it had.
+        let mut earlier = p.export(true);
+        let settings = earlier["settings"].as_object_mut().unwrap();
+        settings.remove("followMap");
+        settings.insert("gap".into(), 7.into());
+        p.visualizer.follow_map = false;
+        let bytes = serde_json::to_vec(&earlier).unwrap();
+        p.import(true, &bytes).unwrap();
+        assert!(p.visualizer.follow_map && p.visualizer.gap == 7.);
         p.reset();
         assert_eq!(p.favorites.len(), 2);
     }

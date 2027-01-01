@@ -1,5 +1,6 @@
 use super::Progress;
 use crate::{
+    beatmap,
     model::{Asset, Library, Map, RealmOrder, Song, Video, media_path, valid_hash},
     query::{norm, sort_key},
 };
@@ -11,7 +12,8 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::{CString, c_char, c_int, c_void},
     fs::File,
-    io::{BufRead, BufReader, Read},
+    io::Read,
+    ops::ControlFlow,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::Path,
     sync::{
@@ -331,6 +333,7 @@ impl<'a> Reader<'a> {
                 .find(|hash| !hash.is_empty())
                 .unwrap_or_default()
                 .to_ascii_lowercase(),
+            file: hash.into_owned(),
             name: map.name.into(),
             stars: map.stars,
             background: background
@@ -513,25 +516,19 @@ fn is_video(name: &str) -> bool {
 }
 
 fn read_event(path: &Path) -> Option<(String, f64)> {
-    let mut events = false;
-    let mut reader = BufReader::new(File::open(path).ok()?);
-    let mut raw = Vec::new();
-    while reader.read_until(b'\n', &mut raw).ok()? != 0 {
-        let line = String::from_utf8_lossy(&raw);
-        let line = line.trim_start_matches('\u{feff}').trim();
-        if let Some(section) = line
-            .strip_prefix('[')
-            .and_then(|line| line.strip_suffix(']'))
-            && !section.is_empty()
-            && !section.contains(']')
-        {
-            events = section.eq_ignore_ascii_case("events");
-        } else if events && let Some(event) = parse_event(line) {
-            return Some(event);
+    let mut event = None;
+    beatmap::sections(path, |section, line| {
+        if section.eq_ignore_ascii_case("events") {
+            event = parse_event(line);
         }
-        raw.clear();
-    }
-    None
+        if event.is_some() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .ok()?;
+    event
 }
 
 fn parse_event(line: &str) -> Option<(String, f64)> {

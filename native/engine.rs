@@ -1,5 +1,5 @@
-pub(crate) use crate::player::VideoView;
 use crate::player::{Player, Snapshot};
+pub(crate) use crate::player::{Sound, VideoView};
 use gpui::{ImageId, RenderImage};
 use std::{
     path::PathBuf,
@@ -34,8 +34,7 @@ pub struct Update {
     pub state: Snapshot,
     pub visible: bool,
     pub frame: Option<Arc<RenderImage>>,
-    pub spectrum: Vec<f32>,
-    pub waveform: Vec<f32>,
+    pub sound: Sound,
 }
 
 /// What the window currently shows, so the worker prepares nothing else.
@@ -242,18 +241,17 @@ impl Worker {
         } else if rendered.is_some() {
             self.frame = rendered;
         }
-        let (spectrum, waveform) = if self.view.fft_size > 0 && !state.paused {
-            self.player.signals(self.view.fft_size)
+        let sound = if self.view.fft_size > 0 && !state.paused {
+            self.player.sound(self.view.fft_size)
         } else {
-            Default::default()
+            Sound::default()
         };
         Update {
             generation: self.generation,
             state,
             visible,
             frame: self.frame.clone(),
-            spectrum,
-            waveform,
+            sound,
         }
     }
 }
@@ -321,8 +319,7 @@ mod tests {
             },
             visible: false,
             frame: None,
-            spectrum: Vec::new(),
-            waveform: Vec::new(),
+            sound: Sound::default(),
         }
     }
 
@@ -478,17 +475,19 @@ mod tests {
         let paused = wait(&|update| update.state.error.is_some());
         assert!(paused.state.paused);
         assert!(!paused.visible);
-        assert!(paused.spectrum.is_empty());
+        assert!(paused.sound.time.is_none() && paused.sound.spectrum.is_empty());
         engine.send(Command::View(View {
             fft_size: 2048,
             ..View::default()
         }));
         engine.send(Command::Pause(false));
-        let playing = wait(&|update| !update.spectrum.is_empty());
+        let playing = wait(&|update| !update.sound.spectrum.is_empty());
         assert!(playing.state.position > 0.0);
         assert!(playing.state.duration >= 3.0);
-        assert_eq!(playing.waveform.len(), 2048);
+        assert!((playing.sound.time.unwrap() - playing.state.position).abs() < 0.25);
+        assert_eq!(playing.sound.waveform.len(), 2048);
         let (bin, amplitude) = playing
+            .sound
             .spectrum
             .iter()
             .enumerate()

@@ -329,7 +329,7 @@ mod tests {
         Ok((cx, win))
     }
     #[test]
-    fn a_picked_map_that_arrives_after_its_song_brings_its_artwork() -> Result<()> {
+    fn a_picked_map_that_arrives_after_its_song_brings_its_artwork_and_beats() -> Result<()> {
         let mut prefs = Preferences {
             last: Some("0".into()),
             ..Default::default()
@@ -339,13 +339,15 @@ mod tests {
         let (mut cx, win) = open(prefs, import)?;
         assert!(tx.try_send(batch(1, true)).is_ok());
         cx.run_until_parked();
-        win.update(&mut cx, |s, _, _| {
+        win.update(&mut cx, |s, _, cx| {
             assert_eq!(s.current, Some(0));
             assert!(s.hero_task.is_none());
+            s.play(0, cx);
         })?;
-        let mut last = batch(1, false)?;
+        let mut last = batch(2, false)?;
         Song::edit(&mut last.songs[0]).maps = vec![Map {
             hash: "picked".into(),
+            bpm: 90.,
             background: Some(Asset {
                 hash: "b".repeat(64),
                 ..Default::default()
@@ -354,7 +356,15 @@ mod tests {
         }];
         assert!(tx.try_send(Ok(last)).is_ok());
         cx.run_until_parked();
-        win.update(&mut cx, |s, _, _| assert!(s.hero_task.is_some()))?;
+        win.update(&mut cx, |s, _, _| {
+            assert!(s.hero_task.is_some());
+            assert_eq!(s.chart, Chart::tempo(90.));
+        })?;
+        // A song without maps does not move to the beats of the one before it.
+        win.update(&mut cx, |s, _, cx| {
+            s.play(1, cx);
+            assert_eq!(s.chart, Chart::default());
+        })?;
         Ok(())
     }
     #[test]

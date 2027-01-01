@@ -505,8 +505,8 @@ impl Music {
         stage = stage.children(self.visualizer.render(
             preview.as_ref().unwrap_or(&p.visualizer),
             self.playing,
-            &self.spectrum,
-            &self.waveform,
+            &self.sound,
+            &self.chart,
             [t.accent, t.pale],
             cx,
         ));

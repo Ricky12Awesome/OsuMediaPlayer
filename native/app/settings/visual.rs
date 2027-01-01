@@ -191,6 +191,23 @@ impl Music {
                 range!("Beat highlight", 0. to 100. "%" by 1., visualizer.beat_impact),
             ))
             .child(self.toggle_setting(
+                "Follow the map",
+                v.follow_map,
+                |p, v| p.visualizer.follow_map = v,
+                cx,
+            ))
+            .when(v.follow_map, |d| {
+                d.child(slider(
+                    range!("Note impact", 0. to 100. "%" by 1., visualizer.note_impact),
+                ))
+                .child(slider(
+                    range!("Highlight impact", 0. to 100. "%" by 1., visualizer.section_impact),
+                ))
+                .child(slider(
+                    range!("Shockwaves", 0. to 100. "%" by 1., visualizer.shockwaves),
+                ))
+            })
+            .child(self.toggle_setting(
                 "Respect reduced motion",
                 v.respect_reduced_motion,
                 |p, v| p.visualizer.respect_reduced_motion = v,

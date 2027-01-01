@@ -82,6 +82,8 @@ fn localized<'a>(plain: &'a str, unicode: Option<&'a str>, enabled: bool) -> &'a
 pub struct Map {
     /// The MD5 hash of its file, by which the preferences remember it.
     pub hash: String,
+    /// The hash under which its file is stored.
+    pub file: String,
     pub name: String,
     pub stars: f64,
     /// Its own background and video, where they are not the song's.

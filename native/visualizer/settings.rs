@@ -138,6 +138,10 @@ pub struct Settings {
     pub boom: f32,
     pub bass_impact: f32,
     pub beat_impact: f32,
+    /// How strongly a map shows, by its notes, its parts and its cymbals.
+    pub note_impact: f32,
+    pub section_impact: f32,
+    pub shockwaves: f32,
     pub glow: f32,
     pub opacity: f32,
     pub fft_size: usize,
@@ -147,6 +151,8 @@ pub struct Settings {
     pub enabled: bool,
     pub mirror: bool,
     pub reverse: bool,
+    /// Takes the beats, notes and highlights from the map of the song.
+    pub follow_map: bool,
     pub respect_reduced_motion: bool,
     pub color1: String,
     pub color2: String,
@@ -179,6 +185,9 @@ impl Default for Settings {
             boom: 25.0,
             bass_impact: 50.0,
             beat_impact: 40.0,
+            note_impact: 60.0,
+            section_impact: 60.0,
+            shockwaves: 50.0,
             glow: 25.0,
             opacity: 85.0,
             fft_size: 2048,
@@ -188,6 +197,7 @@ impl Default for Settings {
             enabled: true,
             mirror: true,
             reverse: false,
+            follow_map: true,
             respect_reduced_motion: true,
             color1: "#ff66aa".into(),
             color2: "#aa88ff".into(),
@@ -236,6 +246,14 @@ impl Settings {
         bounded(&mut self.boom, 0.0, 100.0, defaults.boom);
         bounded(&mut self.bass_impact, 0.0, 100.0, defaults.bass_impact);
         bounded(&mut self.beat_impact, 0.0, 100.0, defaults.beat_impact);
+        bounded(&mut self.note_impact, 0.0, 100.0, defaults.note_impact);
+        bounded(
+            &mut self.section_impact,
+            0.0,
+            100.0,
+            defaults.section_impact,
+        );
+        bounded(&mut self.shockwaves, 0.0, 100.0, defaults.shockwaves);
         bounded(&mut self.glow, 0.0, 100.0, defaults.glow);
         bounded(&mut self.opacity, 0.0, 100.0, defaults.opacity);
         for (value, choices, default) in [
