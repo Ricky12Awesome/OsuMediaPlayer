@@ -10,6 +10,7 @@ use std::{
 const MAX_BYTES: u64 = 64 << 20;
 
 /// Passes the name of its section and every line below it to `visit`, until that breaks.
+/// Lines keep their indentation, which groups the commands of a storyboard.
 pub(crate) fn sections(
     path: &Path,
     mut visit: impl FnMut(&str, &str) -> ControlFlow<()>,
@@ -19,8 +20,9 @@ pub(crate) fn sections(
     let mut raw = Vec::new();
     while reader.read_until(b'\n', &mut raw)? != 0 {
         let line = String::from_utf8_lossy(&raw);
-        let line = line.trim_start_matches('\u{feff}').trim();
+        let line = line.trim_start_matches('\u{feff}').trim_end();
         if let Some(name) = line
+            .trim_start()
             .strip_prefix('[')
             .and_then(|line| line.strip_suffix(']'))
             && !name.is_empty()
@@ -61,7 +63,7 @@ mod tests {
             [
                 "|osu file format v14",
                 "|",
-                "General|a: \u{fffd}",
+                "General| a: \u{fffd}",
                 "General|[]",
                 "Events|b"
             ]

@@ -11,6 +11,7 @@ OsuMediaPlayer is a Rust and GPUI desktop app for playing music from osu!lazer. 
 - `native/library.rs` and `native/realm/` locate the osu!lazer directory, read `client.realm` through a small C++ bridge to Realm Core, and maintain the saved index.
 - `native/query.rs` and `native/query/` contain search, filtering, sorting, and facets. `native/queue.rs` contains playback order and history.
 - `native/engine.rs` runs playback on its own thread. `native/player.rs` and `native/player/` wrap libmpv for audio, video frames, analysis, and probing.
+- `native/storyboard.rs` and `native/storyboard/` read storyboards, load their images, and draw them with wgpu.
 - `native/visualizer.rs` and `native/visualizer/` contain the reading of a map's beats and notes, signal processing, settings, and painting. `native/beatmap.rs` splits beatmap files into sections.
 - `native/artwork.rs` decodes and blurs artwork and extracts themes. `native/services.rs` integrates system media controls and Discord.
 - `native/prefs.rs` owns persisted preferences and their validation.

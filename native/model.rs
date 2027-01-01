@@ -1,5 +1,7 @@
+use crate::query::norm;
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
@@ -22,6 +24,10 @@ pub struct Song {
     pub audio: Asset,
     pub background: Option<Asset>,
     pub video: Option<Video>,
+    /// The storyboard file that the song's maps share. Each map can add to it.
+    pub storyboard: Option<Asset>,
+    /// Every image a storyboard can show, sorted by `filename_key` relative to the maps.
+    pub images: Arc<Vec<Asset>>,
     pub online_id: Option<i64>,
     pub md5_hash: Option<String>,
     pub added_at: i64,
@@ -37,7 +43,7 @@ pub struct Song {
 }
 
 /// A stored file and the name it has in its beatmap set.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asset {
     pub name: String,
     pub hash: String,
@@ -107,6 +113,45 @@ pub fn media_path(root: &Path, hash: &str) -> Option<PathBuf> {
             .join(&hash[..2])
             .join(hash)
     })
+}
+
+/// A file name the way osu! compares them, whatever its case, slashes and detours.
+pub(crate) fn filename_key(filename: &str) -> Cow<'_, str> {
+    let relative = filename.strip_prefix('/').unwrap_or(filename);
+    if filename == "/"
+        || (filename.is_ascii()
+            && !filename.contains('\\')
+            && relative
+                .strip_suffix('/')
+                .unwrap_or(relative)
+                .split('/')
+                .all(|part| !matches!(part, "" | "." | "..")))
+    {
+        return norm(filename);
+    }
+    let cleaned = filename.replace('\\', "/");
+    let absolute = cleaned.starts_with('/');
+    let mut parts = Vec::new();
+    for part in cleaned.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|last| *last != "..") => {
+                parts.pop();
+            }
+            ".." if absolute => {}
+            part => parts.push(part),
+        }
+    }
+    let mut normalized = parts.join("/");
+    if absolute {
+        normalized.insert(0, '/');
+    } else if normalized.is_empty() {
+        normalized.push('.');
+    }
+    if cleaned.ends_with('/') && normalized != "/" {
+        normalized.push('/');
+    }
+    norm(&normalized).into_owned().into()
 }
 
 // Realm orders beatmaps before grouping duplicate audio. The sort keys can

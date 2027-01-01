@@ -32,6 +32,7 @@ pub fn rows(
         ("audio", Some(&song.audio)),
         ("background", background),
         ("video", video.map(|video| &video.file)),
+        ("storyboard", song.storyboard.as_ref()),
     ] {
         let file = asset.and_then(|asset| {
             let path = media_path(root, &asset.hash)?;
@@ -59,7 +60,7 @@ pub fn rows(
             add("background resolution", resolution);
         }
         add(&format!("{kind} file size"), Some(file_size(bytes)));
-        if kind == "background" {
+        if matches!(kind, "background" | "storyboard") {
             continue;
         }
 
@@ -171,6 +172,7 @@ mod tests {
                 ("audio duration", "none"),
                 ("background", "none"),
                 ("video", "none"),
+                ("storyboard", "none"),
             ]
         );
     }

@@ -1,6 +1,6 @@
 //! Moves between songs and mirrors the playback engine's state.
 use super::*;
-use crate::services::NowPlaying;
+use crate::{services::NowPlaying, storyboard::Source};
 use souvlaki::{MediaControlEvent as Media, SeekDirection};
 
 impl Music {
@@ -48,13 +48,30 @@ impl Music {
             (media_path(&self.root, &video.file.hash), video.offset)
         })
     }
-    /// Makes a change that can give the current song another background or video, and
-    /// loads what is different.
+    /// The storyboard of a song. Whether its map adds one is only known after reading it.
+    fn storyboard(&self, song: &Song) -> Option<Arc<Source>> {
+        if !self.prefs.storyboards || song.images.is_empty() {
+            return None;
+        }
+        let map = self.prefs.charted(song).map(|map| &map.file);
+        let shared = song.storyboard.as_ref().map(|asset| &asset.hash);
+        let files = map.into_iter().chain(shared);
+        Some(Arc::new(Source {
+            root: self.root.clone(),
+            files: files
+                .filter_map(|hash| media_path(&self.root, hash))
+                .collect(),
+            images: song.images.clone(),
+            background: self.prefs.background(song).cloned(),
+        }))
+    }
+    /// Makes a change that can give the current song another background, video or
+    /// storyboard, and loads what is different.
     pub(super) fn change_media(&mut self, cx: &mut Cx, change: impl FnOnce(&mut Self)) {
         let media = |s: &Self| {
             s.song().map(|song| {
                 let background = s.prefs.background(song).cloned();
-                (background, s.prefs.video(song).cloned())
+                (background, s.prefs.video(song).cloned(), s.storyboard(song))
             })
         };
         let before = media(self);
@@ -66,13 +83,16 @@ impl Music {
         if before == after {
             return;
         }
-        let (background, video) = before.unwrap_or_default();
-        let (new_background, new_video) = after.unwrap_or_default();
+        let (background, video, storyboard) = before.unwrap_or_default();
+        let (new_background, new_video, new_storyboard) = after.unwrap_or_default();
         if new_background != background {
             self.reload_art(cx);
         }
         if self.started && new_video != video {
             self.update_video(cx);
+        }
+        if new_storyboard != storyboard {
+            self.update_storyboard();
         }
         self.load_debug(cx);
     }
@@ -108,6 +128,13 @@ impl Music {
             self.start(i, self.position, true, cx);
         }
     }
+    pub(super) fn update_storyboard(&mut self) {
+        if self.started
+            && let Some(song) = self.song()
+        {
+            self.send(Command::Storyboard(self.storyboard(song)));
+        }
+    }
 
     pub(super) fn start(&mut self, index: usize, position: f64, paused: bool, cx: &mut Cx) {
         let Some(song) = self.songs.get(index) else {
@@ -118,6 +145,7 @@ impl Music {
             return;
         };
         let (video, offset) = self.video_file(song);
+        let storyboard = self.storyboard(song);
         let changed = self.current != Some(index);
         self.error = None;
         self.generation += 1;
@@ -132,6 +160,7 @@ impl Music {
             audio,
             video,
             offset,
+            storyboard,
             start: position,
             paused,
         });
@@ -260,16 +289,10 @@ impl Music {
                 self.sync_services();
             }
         }
-        if !self.prefs.videos || !update.visible {
+        let id = |frame: &Option<Arc<RenderImage>>| frame.as_ref().map(|frame| frame.id);
+        if id(&update.frame) != id(&self.video) {
             self.clear_video(cx);
-        } else if let Some(frame) = update.frame
-            && !self
-                .video
-                .as_ref()
-                .is_some_and(|old| Arc::ptr_eq(old, &frame))
-        {
-            self.clear_video(cx);
-            self.video = Some(frame);
+            self.video = update.frame;
         }
         self.sound = update.sound;
         if state.ended {

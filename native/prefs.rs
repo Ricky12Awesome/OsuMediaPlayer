@@ -195,6 +195,7 @@ pub struct Preferences {
     pub shuffle: bool,
     pub repeat: Repeat,
     pub videos: bool,
+    pub storyboards: bool,
 }
 
 /// The narrowest and widest a docked panel can be dragged.
@@ -239,6 +240,7 @@ impl Default for Preferences {
             shuffle: false,
             repeat: Repeat::default(),
             videos: true,
+            storyboards: true,
         }
     }
 }

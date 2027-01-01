@@ -639,6 +639,30 @@ fn menus_follow_the_keyboard() {
 
 #[test]
 #[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn songs_with_a_storyboard_copy_its_text() {
+    let mut p = Player::open(1440., 920.);
+    let copied = |p: &mut Player| p.cx.update(|cx| cx.read_from_clipboard());
+    let copy = |p: &mut Player, title: &str| {
+        let at = p.read(|s| s.order.iter().position(|&i| s.songs[i].title == title));
+        press_right(&mut p.cx, p.win, ("song", at.unwrap()));
+        p.press("Copy");
+        p.press("Storyboard");
+        p.read(|s| s.popup.is_some())
+    };
+    // Without one, the row does nothing and the menu stays open.
+    assert!(copy(&mut p, "Coral Circuit"));
+    p.key("escape");
+    assert!(!copy(&mut p, "Emerald Current"));
+    let start = Instant::now();
+    while copied(&mut p).is_none() && start.elapsed() < Duration::from_secs(5) {
+        p.draw();
+    }
+    let text = copied(&mut p).and_then(|item| item.text()).unwrap();
+    assert!(text.starts_with("[Events]\nSprite,Foreground,"), "{text}");
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
 fn playing_queueing_and_seeking() {
     let mut p = Player::open(1440., 920.);
     let title = |p: &mut Player| p.read(|s| s.song().unwrap().title.clone());
@@ -1241,6 +1265,67 @@ fn render_fixture() -> anyhow::Result<()> {
         assert!(green > 10, "{name} did not paint onto the stage");
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires the synthetic library, libmpv2 and a headless graphics adapter"]
+fn storyboards_play_over_the_video_or_the_background() {
+    let mut p = Player::start(1440., 920., true);
+    // Where the magenta square of the storyboard is, if the stage shows more than artwork.
+    let wait = |p: &mut Player, expected: Option<Option<f32>>| {
+        let start = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(5));
+            p.cx.run_until_parked();
+            let square = p.read(|s| {
+                let frame = s.video.as_ref()?;
+                let width = frame.size(0).width.0 as usize;
+                let pixels = frame.as_bytes(0).unwrap().as_chunks::<4>().0.iter();
+                let magenta = pixels
+                    .enumerate()
+                    .filter(|(_, p)| **p == [255, 0, 255, 255]);
+                let columns: Vec<_> = magenta.map(|(at, _)| at % width).collect();
+                let center = columns.iter().sum::<usize>() as f32 / columns.len() as f32;
+                Some((!columns.is_empty()).then_some(center / width as f32))
+            });
+            let near = |a: Option<f32>, b: Option<f32>| match (a, b) {
+                (Some(a), Some(b)) => (a - b).abs() < 0.02,
+                _ => a == b,
+            };
+            match (square, expected) {
+                (None, None) => break,
+                (Some(square), Some(expected)) if near(square, expected) => break,
+                _ => assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "{square:?} instead of {expected:?}"
+                ),
+            }
+        }
+    };
+    p.update(|s, _, cx| {
+        let index = s.songs.iter().position(|s| s.title == "Emerald Current");
+        s.start(index.unwrap(), 5., true, cx);
+    });
+    wait(&mut p, Some(Some(0.5)));
+    p.update(|s, _, cx| s.set(cx, |p| p.storyboards = false));
+    wait(&mut p, Some(None));
+    p.update(|s, _, cx| s.set(cx, |p| p.videos = false));
+    wait(&mut p, None);
+    p.update(|s, _, cx| s.set(cx, |p| p.storyboards = true));
+    wait(&mut p, Some(Some(0.5)));
+    // The song ends where the square is at three quarters of the 4:3 area.
+    p.update(|s, _, _| s.seek(9.));
+    let covered = p.read(|s| s.view.unwrap().video);
+    let scale = (covered.width as f32 / 16.).max(covered.height as f32 / 9.);
+    let offset = 128. / 640. * 12. * scale / covered.width as f32;
+    wait(&mut p, Some(Some(0.5 + offset)));
+    // The next song has none of this.
+    p.update(|s, _, cx| {
+        let index = s.songs.iter().position(|s| s.title == "Quiet Sky");
+        s.start(index.unwrap(), 0., false, cx);
+    });
+    wait(&mut p, None);
+    p.read(|s| assert_eq!(s.error, None));
 }
 
 #[test]

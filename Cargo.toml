@@ -35,6 +35,9 @@ async-channel = "2"
 include_dir = "0.7"
 raw-window-handle = "0.6"
 tempfile = "3"
+# Draws storyboards. Keep it on the version that GPUI uses on Linux, so it is only built once.
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "vulkan", "dx12", "metal"] }
+bytemuck = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 parking_lot = "0.13"

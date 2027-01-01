@@ -1,7 +1,7 @@
 use super::ffi::{Mpv, PlaybackEvent, RenderContext, flag};
 use crate::artwork::{self, Blur};
 use anyhow::Result;
-use gpui::{ImageFrame, RenderImage};
+use gpui::RenderImage;
 use std::{
     path::Path,
     sync::{Arc, Mutex},
@@ -258,9 +258,7 @@ fn render(
     for pixel in bgra.as_chunks_mut::<4>().0 {
         pixel[3] = 255;
     }
-    let frame = ImageFrame::from_bgra(width, height, bgra, Duration::ZERO)
-        .map_err(|error| anyhow::anyhow!("GPUI video frame: {error:?}"))?;
-    Ok(Arc::new(RenderImage::from_frames([frame])))
+    artwork::frame(width, height, bgra)
 }
 
 #[cfg(test)]

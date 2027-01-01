@@ -30,6 +30,8 @@ Preferences live under `OsuMediaPlayer/player.json` in the OS configuration dire
 
 The audio clock drives a separate local libmpv video decoder, including map offsets. The visualizer uses a separate mono PCM decode in bounded eight-second windows in a temporary directory. The worker drops these files when analysis ends. The beatmap file supplies its beats, notes and highlights: the picked difficulty's, or the hardest one's. Without a usable file, beats are heard in the sound, guided by the BPM. The runtime uses the system libmpv client API version 2.
 
+Storyboards play from the same beatmap file and the `.osb` file of its set, over the video or the background. GPUI cannot rotate, tint or add up images, so a thread per song draws them with wgpu into ordinary video frames: through Vulkan on Linux, Vulkan or Direct3D 12 on Windows and Metal on macOS. osu! hides the background for the whole song when a storyboard draws it itself. The app brings it back while such a storyboard shows nothing for five seconds or more. Images load a few seconds ahead and make room for others beyond 512 MB. Commands that wait for hit sounds, the layer for failing players, storyboard sound effects and images from skins are ignored.
+
 ## Isolated testing
 
 Install the Node development dependencies with `npm ci` and install FFmpeg for generating synthetic audio and video. The synthetic library is separate from your osu! installation.

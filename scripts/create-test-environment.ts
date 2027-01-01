@@ -23,6 +23,9 @@ export type FixtureSong = {
   audio: FixtureAsset;
   background?: FixtureAsset;
   video?: FixtureAsset;
+  storyboard?: FixtureAsset;
+  /** The pictures that the storyboard moves. */
+  sprites?: FixtureAsset[];
   maps: FixtureMap[];
 };
 
@@ -170,9 +173,28 @@ async function generateSongs(): Promise<FixtureSong[]> {
     });
   }
 
+  // The second song has a storyboard: a magenta square that turns on its way to the right.
+  const [coral, emerald, azure] = songs;
+  const square = await render(
+    "square.png",
+    "color=c=white:s=64x64",
+    "-frames:v 1 -c:v png -pix_fmt rgb24",
+  );
+  emerald.sprites = [await storeAsset("set-2/sb/square.png", square)];
+  emerald.storyboard = await storeAsset(
+    "set-2/map.osb",
+    `[Events]
+Sprite,Foreground,Centre,"sb\\square.png",320,240
+ C,0,0,,255,0,255
+ S,0,0,,2
+ M,0,0,10000,160,240,480,240
+ L,0,10
+  R,0,0,1000,0,6.2831853
+`,
+  );
+
   // One set has several difficulties. The hardest has artwork of its own, and the easiest
   // fewer notes.
-  const [coral, , azure] = songs;
   const [{ file }] = azure.maps;
   azure.maps = [
     {
@@ -213,7 +235,8 @@ async function generateSongs(): Promise<FixtureSong[]> {
 
 function beatmapSet(song: FixtureSong, index: number): object {
   const added = new Date(Date.UTC(2025, 0, index + 1));
-  const files = [song.audio, song.background, song.video];
+  const files = [song.audio, song.background, song.video, song.storyboard];
+  files.push(...(song.sprites ?? []));
   for (const map of song.maps) files.push(map.file, map.background);
   return {
     ID: new Realm.BSON.UUID(),

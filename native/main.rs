@@ -15,6 +15,7 @@ mod prefs;
 mod query;
 mod queue;
 mod services;
+mod storyboard;
 mod visualizer;
 
 use anyhow::{Context as _, Result, bail};

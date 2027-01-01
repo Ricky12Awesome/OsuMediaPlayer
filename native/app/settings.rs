@@ -524,6 +524,7 @@ impl Music {
                         p.videos,
                         (|p, v| p.videos = v) as fn(&mut Preferences, bool),
                     ),
+                    ("Play storyboards", p.storyboards, |p, v| p.storyboards = v),
                     ("Colors from artwork", p.dynamic, |p, v| p.dynamic = v),
                     ("Song title over artwork", p.caption, |p, v| p.caption = v),
                     ("Unicode titles", p.title_unicode, |p, v| {

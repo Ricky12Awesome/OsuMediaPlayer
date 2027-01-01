@@ -1,14 +1,13 @@
 use super::Progress;
 use crate::{
     beatmap,
-    model::{Asset, Library, Map, RealmOrder, Song, Video, media_path, valid_hash},
+    model::{Asset, Library, Map, RealmOrder, Song, Video, filename_key, media_path, valid_hash},
     query::{norm, sort_key},
 };
 use anyhow::{Context, Result, bail, ensure};
 use bincode::Options as _;
 use serde::Deserialize;
 use std::{
-    borrow::Cow,
     collections::{HashMap, HashSet},
     ffi::{CString, c_char, c_int, c_void},
     fs::File,
@@ -55,10 +54,13 @@ struct Set {
     files: Vec<Asset>,
     #[serde(skip)]
     names: HashMap<String, usize>,
+    /// The names of the map files by their hash.
     #[serde(skip)]
-    directories: HashMap<String, String>,
+    maps: HashMap<String, String>,
     #[serde(skip)]
     videos: Vec<usize>,
+    #[serde(skip)]
+    storyboards: Vec<usize>,
 }
 
 #[derive(Deserialize)]
@@ -96,8 +98,7 @@ impl Set {
             asset.hash.make_ascii_lowercase();
             let key = filename_key(&asset.name).into_owned();
             if key.ends_with(".osu") {
-                self.directories
-                    .insert(asset.hash.clone(), directory(&key).into());
+                self.maps.insert(asset.hash.clone(), key.clone());
             }
             // The last file with a name replaces earlier ones.
             let index = *self.names.entry(key).or_insert(self.files.len());
@@ -107,9 +108,15 @@ impl Set {
                 self.files[index] = asset;
             }
         }
-        self.videos = (0..self.files.len())
-            .filter(|&index| is_video(&self.files[index].name))
-            .collect();
+        let named = |is_kind: fn(&str) -> bool| {
+            let files = self.files.iter().enumerate();
+            files
+                .filter(|(_, file)| is_kind(&file.name))
+                .map(|(index, _)| index)
+                .collect()
+        };
+        self.videos = named(is_video);
+        self.storyboards = named(is_storyboard);
     }
 
     fn asset(&self, directory: &str, name: &str) -> Option<&Asset> {
@@ -136,6 +143,43 @@ impl Set {
                 videos().find(|asset| filename_key(&asset.name).starts_with(&prefix))
             })
             .or_else(|| videos().next())
+    }
+
+    /// The storyboard shared by the maps of a set. Some sets still have the one of an earlier
+    /// title, so the name has to match "Artist - Title (Creator) [Difficulty].osu".
+    fn storyboard(&self, map: &str) -> Option<&Asset> {
+        let files = || self.storyboards.iter().map(|&index| &self.files[index]);
+        files()
+            .find(|file| {
+                let key = filename_key(&file.name);
+                let shared = key.strip_suffix(".osb").unwrap_or(&key);
+                map.strip_prefix(shared)
+                    .is_some_and(|rest| rest.starts_with([' ', '.']))
+            })
+            .or_else(|| files().next())
+    }
+
+    fn images(&self, dir: &str) -> Vec<Asset> {
+        let mut images: Vec<_> = self
+            .files
+            .iter()
+            .filter(|file| is_image(&file.name))
+            .map(|file| {
+                let key = filename_key(&file.name);
+                let local = key
+                    .strip_prefix(dir)
+                    .and_then(|name| name.strip_prefix('/'));
+                let asset = Asset {
+                    name: local.unwrap_or(&key).into(),
+                    hash: file.hash.clone(),
+                };
+                // Files beside the map win over others of the same name.
+                (local.is_none() && dir != ".", asset)
+            })
+            .collect();
+        images.sort_by(|(a_far, a), (b_far, b)| (&a.name, a_far).cmp(&(&b.name, b_far)));
+        images.dedup_by(|(_, a), (_, b)| a.name == b.name);
+        images.into_iter().map(|(_, asset)| asset).collect()
     }
 }
 
@@ -220,10 +264,8 @@ impl<'a> Reader<'a> {
 
     fn add_map(&mut self, set: &Set, map: &Beatmap<'_>) {
         let hash = norm(map.hash);
-        let dir = set
-            .directories
-            .get(hash.as_ref())
-            .map_or(".", String::as_str);
+        let file = set.maps.get(hash.as_ref()).map_or("", String::as_str);
+        let dir = directory(file);
         let Some(audio) = set.asset(dir, map.audio) else {
             return;
         };
@@ -261,6 +303,11 @@ impl<'a> Reader<'a> {
         }
         // A published batch may still be visible while we group another difficulty.
         let song = Song::edit(&mut self.songs[index]);
+        // Sets without an online ID can share a song. Its images have to come with the storyboard.
+        if first || (song.storyboard.is_none() && !set.storyboards.is_empty()) {
+            song.storyboard = set.storyboard(file).cloned();
+            song.images = set.images(dir).into();
+        }
         // Some difficulties do not name the set's video. Until one does, show the likeliest
         // file, because only a difficulty that names it knows its offset. A set with several
         // videos can have another one for each difficulty.
@@ -457,44 +504,6 @@ fn push_unique(values: &mut Vec<String>, value: &str) {
     }
 }
 
-fn filename_key(filename: &str) -> Cow<'_, str> {
-    let relative = filename.strip_prefix('/').unwrap_or(filename);
-    if filename == "/"
-        || (filename.is_ascii()
-            && !filename.contains('\\')
-            && relative
-                .strip_suffix('/')
-                .unwrap_or(relative)
-                .split('/')
-                .all(|part| !matches!(part, "" | "." | "..")))
-    {
-        return norm(filename);
-    }
-    let cleaned = filename.replace('\\', "/");
-    let absolute = cleaned.starts_with('/');
-    let mut parts = Vec::new();
-    for part in cleaned.split('/') {
-        match part {
-            "" | "." => {}
-            ".." if parts.last().is_some_and(|last| *last != "..") => {
-                parts.pop();
-            }
-            ".." if absolute => {}
-            part => parts.push(part),
-        }
-    }
-    let mut normalized = parts.join("/");
-    if absolute {
-        normalized.insert(0, '/');
-    } else if normalized.is_empty() {
-        normalized.push('.');
-    }
-    if cleaned.ends_with('/') && normalized != "/" {
-        normalized.push('/');
-    }
-    norm(&normalized).into_owned().into()
-}
-
 fn directory(path: &str) -> &str {
     path.trim_end_matches('/').rsplit_once('/').map_or(
         ".",
@@ -504,13 +513,25 @@ fn directory(path: &str) -> &str {
     )
 }
 
-fn is_video(name: &str) -> bool {
-    let extension = Path::new(name)
-        .extension()
+fn extension(name: &str) -> String {
+    let extension = Path::new(name).extension();
+    extension
         .and_then(|value| value.to_str())
-        .unwrap_or("");
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+fn is_storyboard(name: &str) -> bool {
+    extension(name) == "osb"
+}
+
+fn is_image(name: &str) -> bool {
+    matches!(extension(name).as_str(), "png" | "jpg" | "jpeg" | "webp")
+}
+
+fn is_video(name: &str) -> bool {
     matches!(
-        extension.to_ascii_lowercase().as_str(),
+        extension(name).as_str(),
         "mp4" | "m4v" | "webm" | "ogv" | "mov" | "avi" | "flv" | "wmv" | "mpg" | "mpeg" | "mkv"
     )
 }
@@ -519,7 +540,7 @@ fn read_event(path: &Path) -> Option<(String, f64)> {
     let mut event = None;
     beatmap::sections(path, |section, line| {
         if section.eq_ignore_ascii_case("events") {
-            event = parse_event(line);
+            event = parse_event(line.trim_start());
         }
         if event.is_some() {
             ControlFlow::Break(())
@@ -554,6 +575,7 @@ fn parse_event(line: &str) -> Option<(String, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::borrow::Cow;
 
     #[test]
     fn normalizes_asset_paths_and_rejects_invalid_hashes() {
@@ -660,6 +682,56 @@ mod tests {
             own.collect::<Vec<_>>(),
             [None, None, Some(("other.mp4", 9.0))]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn maps_find_their_own_storyboard_and_images() -> Result<()> {
+        let cancel = AtomicBool::new(false);
+        let mut reader = Reader::new(Path::new("."), &cancel, &|_, _| {});
+        let files = [
+            ("audio.mp3", '0'),
+            ("Old - Song (Me).osb", '1'),
+            ("New - Song (Me).osb", '2'),
+            ("New - Song (Me) [Hard].osu", '3'),
+            ("SB\\Star.PNG", '4'),
+            ("maps/Other.osu", '5'),
+            ("maps/sb/star.png", '6'),
+            ("bg.jpg", '7'),
+        ];
+        let set = |key| Set {
+            key,
+            online_id: key,
+            remaining: 1,
+            files: files.map(|(name, hash)| asset(name, hash)).into(),
+            ..Set::default()
+        };
+        for (key, map, storyboard, star) in [(1, '3', '2', '4'), (2, '5', '1', '6')] {
+            feed(&mut reader, SET, &set(key))?;
+            let hash = map.to_string().repeat(64);
+            let map = Beatmap {
+                set: key,
+                hash: &hash,
+                audio: "audio.mp3",
+                ..Beatmap::default()
+            };
+            feed(&mut reader, MAP, &map)?;
+            let song = reader.songs.last().unwrap();
+            let found = song
+                .storyboard
+                .as_ref()
+                .map(|file| file.hash.chars().next());
+            assert_eq!(found, Some(Some(storyboard)));
+            let images = song.images.iter();
+            let images: Vec<_> = images
+                .map(|image| (&*image.name, &image.hash[..1]))
+                .collect();
+            let star = star.to_string();
+            assert_eq!(images[0], ("bg.jpg", "7"));
+            // Names stay sorted, since storyboards search them.
+            assert!(song.images.is_sorted_by(|a, b| a.name < b.name));
+            assert!(images.contains(&("sb/star.png", &star)), "{images:?}");
+        }
         Ok(())
     }
 

@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use anyhow::Result;
 use gpui::{App, Hsla, ImageFrame, RenderImage};
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage, imageops};
 use serde::{Deserialize, Serialize};
@@ -169,6 +170,11 @@ fn decode(path: &Path) -> Option<DynamicImage> {
     Some(image.into())
 }
 
+/// An image as storyboards draw it, with its colors premultiplied.
+pub fn premultiplied(path: &Path) -> Option<RgbaImage> {
+    decode(path).map(DynamicImage::into_rgba8)
+}
+
 fn premultiply(pixels: &mut [u8]) {
     for [color @ .., alpha] in pixels.as_chunks_mut::<4>().0 {
         for channel in color {
@@ -202,6 +208,13 @@ const THUMBNAIL: u32 = 96;
 fn render(image: RgbaImage) -> Option<Arc<RenderImage>> {
     let frame = ImageFrame::from_rgba(image, Duration::ZERO).ok()?;
     Some(Arc::new(RenderImage::from_frames([frame])))
+}
+
+/// Wraps opaque BGRA pixels that were rendered elsewhere.
+pub fn frame(width: u32, height: u32, bgra: Vec<u8>) -> Result<Arc<RenderImage>> {
+    let frame = ImageFrame::from_bgra(width, height, bgra, Duration::ZERO)
+        .map_err(|error| anyhow::anyhow!("invalid frame: {error:?}"))?;
+    Ok(Arc::new(RenderImage::from_frames([frame])))
 }
 
 /// Fills the stage for songs without artwork.
