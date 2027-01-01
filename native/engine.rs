@@ -1,6 +1,7 @@
+use crate::artwork::Picture;
 use crate::player::{Player, Snapshot};
 pub(crate) use crate::player::{Sound, VideoView};
-use gpui::{ImageId, RenderImage};
+use gpui::ImageId;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -33,7 +34,7 @@ pub struct Update {
     pub generation: u64,
     pub state: Snapshot,
     pub visible: bool,
-    pub frame: Option<Arc<RenderImage>>,
+    pub frame: Option<Picture>,
     pub sound: Sound,
 }
 
@@ -178,7 +179,7 @@ struct Worker {
     player: Player,
     generation: u64,
     view: View,
-    frame: Option<Arc<RenderImage>>,
+    frame: Option<Picture>,
 }
 
 impl Worker {
@@ -285,7 +286,7 @@ impl Outbox {
         let current = (
             steady,
             update.visible,
-            update.frame.as_ref().map(|frame| frame.id),
+            update.frame.as_ref().map(|frame| frame.image.id),
         );
         if !always && !event && self.last.as_ref() == Some(&current) {
             return;

@@ -12,6 +12,7 @@ const ROW: f32 = 32.;
 const SEPARATOR: f32 = 11.;
 /// The height a surface adds around its rows: padding and border on both sides.
 const FRAME: f32 = 14.;
+const RADIUS: f32 = 12.;
 /// The space kept clear between a surface and the edges of the window.
 const MARGIN: f32 = 12.;
 /// The space between a menu and what opened it.
@@ -24,19 +25,20 @@ fn fit(start: f32, length: f32, window: f32) -> f32 {
     start.clamp(MARGIN, (window - length - MARGIN).max(MARGIN))
 }
 
-/// What every menu, popover and dialog is drawn on.
-fn surface(id: &'static str, cx: &Cx) -> Stateful<Div> {
-    let t = theme(cx);
+/// What every menu, popover and dialog is drawn on. Use `scrolling` for what may not fit.
+fn surface(id: &'static str, radius: f32, cx: &Cx) -> Stateful<Div> {
     located(col().id(id))
         .occlude()
         .p(r(6.))
-        .border_1()
-        .border_color(t.border)
-        .rounded(r(12.))
-        .bg(t.raised)
+        .raised(radius, cx)
         .shadow(floating())
         // The layer behind closes the popup when it is pressed.
         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+}
+
+/// The rows of a surface, which stays in place while they scroll.
+fn scrolling() -> Stateful<Div> {
+    col().id("rows").overflow_y_scroll()
 }
 
 fn separator(cx: &Cx) -> Div {
@@ -282,7 +284,7 @@ impl Music {
         let up = below < height && above > below;
         let inset = self.height() - if up { above } else { below } - MARGIN;
         let y = r(fit(inset, height, self.height()));
-        surface("popup", cx)
+        surface("popup", RADIUS, cx)
             .absolute()
             .left(r(fit(x, width, self.width())))
             .map(|d| if up { d.bottom(y) } else { d.top(y) })
@@ -309,15 +311,14 @@ impl Music {
             self.option_cursor(d, i, cx)
         });
         self.dropdown(180., FRAME + ROW * Sort::ALL.len() as f32, cx)
-            .overflow_y_scroll()
-            .children(rows)
+            .child(scrolling().children(rows))
     }
 
     fn queue_menu(&self, cx: &Cx) -> Stateful<Div> {
         const QUEUED: f32 = 52.;
         let pending = &self.queue.pending;
         let bottom = self.transport_height() + 8.;
-        let menu = surface("popup", cx)
+        let menu = surface("popup", RADIUS, cx)
             .absolute()
             .right(r(MARGIN))
             .bottom(r(bottom))
@@ -430,13 +431,11 @@ impl Music {
                     FRAME + ROW * rows as f32,
                     cx,
                 )
-                .overflow_y_scroll()
-                .child(self.picker_menu(cx).flex_shrink_0())
+                .child(scrolling().child(self.picker_menu(cx).flex_shrink_0()))
             }
             Popup::Color(index) => self
                 .dropdown(272., 258., cx)
-                .overflow_y_scroll()
-                .child(self.color_menu(index, cx).flex_shrink_0()),
+                .child(scrolling().child(self.color_menu(index, cx).flex_shrink_0())),
             Popup::Shortcuts => return dim(layer).child(self.shortcuts(cx)),
             Popup::Reset | Popup::Cache => {
                 return dim(layer).child(self.confirm(kind == Popup::Reset, cx));

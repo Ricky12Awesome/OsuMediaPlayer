@@ -89,9 +89,7 @@ impl Music {
             .and_then(|song| self.prefs.background(song))
             .and_then(|asset| media_path(&self.root, &asset.hash))
         else {
-            if let Some(old) = self.hero.take() {
-                cx.drop_image(old, None);
-            }
+            glass::release(&mut self.hero, cx);
             self.palette = Theme::default();
             return;
         };
@@ -102,11 +100,9 @@ impl Music {
                 .spawn(async move { artwork::load(&path, blur) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(old) = this.hero.take() {
-                    cx.drop_image(old, None);
-                }
-                if let Some((image, palette)) = result {
-                    this.hero = Some(image);
+                glass::release(&mut this.hero, cx);
+                if let Some((picture, palette)) = result {
+                    this.hero = Some(picture);
                     this.palette = palette;
                 } else {
                     this.palette = Theme::default();
@@ -413,7 +409,12 @@ impl Music {
         .iter()
         .any(|m| m.fraction > 0. && m.fraction < 1.);
         let pixels = |n: Pixels| (f32::from(n) * w.scale_factor()).clamp(1., 4096.) as u32;
-        let size = self.stage_bounds.get().size.map(pixels);
+        let size = if self.prefs.see_through {
+            self.viewport
+        } else {
+            self.stage_bounds.get().size
+        }
+        .map(pixels);
         // Keep the existing video texture while a panel slides.
         let (width, height) = match &self.view {
             Some(view) if moving => (view.video.width, view.video.height),
@@ -444,19 +445,12 @@ impl Music {
         let p = &self.prefs;
         let bounds = self.stage_bounds.clone();
         let owner = cx.entity_id();
-        let layer = |image| {
-            img(image)
-                .absolute()
-                .inset_0()
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-        };
         let mut stage = div()
             .relative()
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(t.app)
+            .when(!p.see_through, |d| d.child(self.background(cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, w, cx| {
@@ -481,21 +475,7 @@ impl Music {
                 .absolute()
                 .inset_0()
                 .size_full(),
-            )
-            .when(self.hero.is_none() && self.video.is_none(), |d| {
-                d.child(layer(artwork::backdrop()).object_fit(ObjectFit::Fill))
-            })
-            .when_some(self.hero.clone(), |d, image| d.child(layer(image)))
-            .when_some(self.video.clone(), |d, image| {
-                d.child(layer(image).with_animation(
-                    ("video-fade", self.generation as usize),
-                    fade(220),
-                    |d, f| d.opacity(f),
-                ))
-            })
-            .when(p.dim > 0., |d| {
-                d.child(div().absolute().inset_0().bg(black().opacity(p.dim / 100.)))
-            });
+            );
         // Show an unconfirmed color without saving it.
         let preview = self.panel.color.as_ref().map(|draft| {
             let mut settings = p.visualizer.clone();

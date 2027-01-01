@@ -94,7 +94,7 @@ fn card(cx: &Cx) -> Div {
         .flex_shrink_0()
         .py(r(4.))
         .rounded(r(12.))
-        .bg(theme(cx).raised)
+        .bg(glass::tinted(theme(cx).raised, cx))
 }
 fn section(title: &'static str, card: Div) -> Div {
     col()
@@ -555,6 +555,23 @@ impl Music {
             .when(blurred, |d| {
                 d.child(self.slider(range!("Blur amount", 1. to 24. " px" by 1., blur), cx))
             });
+        let panels = card(cx)
+            .child(self.toggle_setting(
+                "Background behind panels",
+                p.see_through,
+                |p, v| p.see_through = v,
+                cx,
+            ))
+            .when(p.see_through, |d| {
+                d.child(self.slider(
+                    range!("Panel opacity", 0. to 100. "%" by 1., panel_opacity),
+                    cx,
+                ))
+            })
+            // Solid panels hide the blur.
+            .when(p.panel_tint() < 1., |d| {
+                d.child(self.slider(range!("Panel blur", 0. to 64. " px" by 1., panel_blur), cx))
+            });
         let discord = card(cx)
             .child(self.toggle_setting("Rich Presence", p.discord, |p, v| p.discord = v, cx))
             .when(p.discord, |d| {
@@ -585,6 +602,7 @@ impl Music {
             .child(section("Library", self.library_settings(cx)))
             .child(section("Layout", layout))
             .child(section("Appearance", appearance))
+            .child(section("Panels", panels))
             .child(section("Discord", discord))
             .child(section(
                 "Favorites",
@@ -634,7 +652,7 @@ impl Music {
             self.general(cx)
         };
         col()
-            .bg(theme(cx).panel)
+            .panel(cx)
             .when(self.fullscreen, |d| d.pb(r(self.transport_inset())))
             .child(header)
             .child(

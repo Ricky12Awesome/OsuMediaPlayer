@@ -224,10 +224,7 @@ impl Music {
                     .py(r(8.))
                     .pl(r(14.))
                     .pr(r(8.))
-                    .rounded(r(12.))
-                    .bg(t.raised)
-                    .border_1()
-                    .border_color(t.border)
+                    .raised(12., cx)
                     .shadow(floating())
                     .child(row().text_color(t.bright).child(glyph("CircleAlert", 17.)))
                     .child(div().flex_1().min_w_0().child(message.to_owned()))
@@ -238,7 +235,6 @@ impl Music {
     }
 
     fn zoom_badge(&self, cx: &Cx) -> impl IntoElement + use<> {
-        let t = theme(cx);
         row()
             .absolute()
             .left_0()
@@ -246,10 +242,7 @@ impl Music {
             .justify_center()
             .child(
                 div()
-                    .rounded_full()
-                    .bg(t.raised)
-                    .border_1()
-                    .border_color(t.border)
+                    .raised(17., cx)
                     .font_weight(FontWeight::BOLD)
                     .px(r(14.))
                     .py(r(7.))
@@ -273,6 +266,7 @@ impl Render for Music {
         let t = self.theme();
         cx.set_global(t);
         self.update_motion(w, cx);
+        cx.set_global(self.glass());
         self.update_maps();
         let player = if self.stacked() {
             self.above(w, cx)
@@ -295,6 +289,7 @@ impl Render for Music {
             )
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
+            .when(self.prefs.see_through, |d| d.child(self.background(cx)))
             .child(player.flex_1().min_h_0().w_full().overflow_hidden());
         if self.motion.transport.fraction > 0. {
             let hidden = r(self.transport_height() * (self.motion.transport.fraction - 1.));

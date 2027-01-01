@@ -31,9 +31,7 @@ impl Music {
         self.sync_services();
     }
     pub(super) fn clear_video(&mut self, cx: &mut Cx) {
-        if let Some(old) = self.video.take() {
-            cx.drop_image(old, None);
-        }
+        glass::release(&mut self.video, cx);
     }
     pub(super) fn play(&mut self, at: usize, cx: &mut Cx) {
         if let Some(&index) = self.order.get(at) {
@@ -266,7 +264,7 @@ impl Music {
             && !self
                 .video
                 .as_ref()
-                .is_some_and(|old| Arc::ptr_eq(old, &frame))
+                .is_some_and(|old| Arc::ptr_eq(&old.image, &frame.image))
         {
             self.clear_video(cx);
             self.video = Some(frame);

@@ -3,14 +3,11 @@ mod ffi;
 pub(crate) mod probe;
 mod video;
 
+use crate::artwork::Picture;
 use analysis::Analysis;
 use anyhow::Result;
 use ffi::{Mpv, PlaybackEvent, flag, number};
-use gpui::RenderImage;
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::path::{Path, PathBuf};
 use video::Video;
 pub(crate) use video::VideoView;
 
@@ -285,7 +282,7 @@ impl Player {
         self.video.as_ref().is_some_and(Video::visible)
     }
 
-    pub fn video_frame(&mut self, view: VideoView) -> Option<Arc<RenderImage>> {
+    pub fn video_frame(&mut self, view: VideoView) -> Option<Picture> {
         match self.video.as_mut()?.frame(view) {
             Ok(frame) => frame,
             Err(error) => {
