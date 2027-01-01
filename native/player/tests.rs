@@ -1,6 +1,8 @@
 use super::*;
 use crate::artwork::{Blur, BlurStyle};
+use gpui::RenderImage;
 use std::{
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -26,11 +28,13 @@ pub(super) fn fixture(kind: &str, extension: &str) -> PathBuf {
 }
 
 fn frame(player: &mut Player, width: u32, height: u32) -> Option<Arc<RenderImage>> {
-    player.video_frame(VideoView {
+    let picture = player.video_frame(VideoView {
         width,
         height,
         ..Default::default()
-    })
+    })?;
+    assert!(picture.glass.is_none());
+    Some(picture.image)
 }
 
 fn wait(player: &mut Player, mut predicate: impl FnMut(&mut Player, Snapshot) -> bool) {
@@ -175,6 +179,7 @@ fn visualizer_tracks_audio_through_video_and_analysis_window_changes() {
         blur: Blur {
             amount: 2.,
             style: BlurStyle::Classic,
+            glass: 40.,
             ..Default::default()
         },
     };
@@ -184,8 +189,9 @@ fn visualizer_tracks_audio_through_video_and_analysis_window_changes() {
     let mut samples = 0;
     player.set_paused(false);
     wait(&mut player, |player, state| {
-        if let Some(image) = player.video_frame(view) {
+        if let Some(Picture { image, glass }) = player.video_frame(view) {
             assert_eq!(image.as_bytes(0).unwrap().len(), 192 * 108 * 4);
+            assert!(glass.unwrap().size(0).width < image.size(0).width);
             frames += 1;
         }
         let Sound {

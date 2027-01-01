@@ -309,6 +309,9 @@ pub(super) struct Layout {
     pub maps: Reveal,
     pub settings: Reveal,
     pub transport: Reveal,
+    /// How far the video has faded in over the artwork.
+    pub video: f32,
+    video_fade: Transition,
     seek: Transition,
     pub tooltip: f32,
     pub last_preview: f32,
@@ -327,6 +330,12 @@ impl Music {
         m.maps.update(!self.prefs.maps_hidden, true, w, cx);
         m.settings.update(self.prefs.settings_open, true, w, cx);
         m.transport.update(!self.hidden, false, w, cx);
+        if self.video.is_none() {
+            m.video_fade.restart(0., 0., cx);
+        }
+        m.video = m
+            .video_fade
+            .value(f32::from(self.video.is_some()), 220, ease, w, cx);
         m.tooltip = m
             .seek
             .value(f32::from(self.preview.is_some()), 150, ease, w, cx);

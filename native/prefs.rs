@@ -181,6 +181,10 @@ pub struct Preferences {
     pub blur_style: BlurStyle,
     pub direction: Direction,
     pub caption_position: CaptionPosition,
+    /// Whether the background fills the window and shows through the panels over it.
+    pub see_through: bool,
+    pub panel_opacity: f32,
+    pub panel_blur: f32,
     pub list_width: f32,
     /// Whether the song list has a map list under it, and whether that is folded away.
     pub maps: bool,
@@ -227,6 +231,9 @@ impl Default for Preferences {
             blur_style: BlurStyle::default(),
             direction: Direction::default(),
             caption_position: CaptionPosition::default(),
+            see_through: true,
+            panel_opacity: 75.,
+            panel_blur: 32.,
             list_width: 440.,
             maps: true,
             maps_hidden: false,
@@ -296,6 +303,8 @@ impl Preferences {
         p.maps_height = p.maps_height.clamp(MAPS_HEIGHT.0, MAPS_HEIGHT.1);
         p.blur = p.blur.clamp(1., 24.);
         p.dim = p.dim.clamp(0., 100.);
+        p.panel_opacity = p.panel_opacity.clamp(0., 100.);
+        p.panel_blur = p.panel_blur.clamp(0., 64.);
         p.visualizer.sanitize();
         p
     }
@@ -313,6 +322,19 @@ impl Preferences {
             amount: self.blur,
             style: self.blur_style,
             direction: self.direction,
+            glass: if self.panel_tint() < 1. {
+                self.panel_blur
+            } else {
+                0.
+            },
+        }
+    }
+    /// How much of a panel's own color covers the background behind it.
+    pub fn panel_tint(&self) -> f32 {
+        if self.see_through {
+            self.panel_opacity / 100.
+        } else {
+            1.
         }
     }
     pub fn title<'a>(&self, song: &'a Song) -> &'a str {
@@ -431,10 +453,30 @@ mod tests {
     fn invalid_ranges_are_clamped() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.json");
-        fs::write(&path, br#"{"volume":50,"listWidth":3,"mapsHeight":1e9}"#).unwrap();
+        fs::write(
+            &path,
+            br#"{"volume":50,"listWidth":3,"mapsHeight":1e9,"panelOpacity":-5,"panelBlur":900}"#,
+        )
+        .unwrap();
         let p = Preferences::load(&path);
         assert_eq!((p.volume, p.list_width), (1., LIST_WIDTH.0));
         assert_eq!(p.maps_height, MAPS_HEIGHT.1);
+        assert_eq!((p.panel_opacity, p.panel_blur), (0., 64.));
+    }
+    #[test]
+    fn nothing_is_blurred_for_panels_that_hide_it() {
+        let mut p = Preferences {
+            see_through: true,
+            panel_opacity: 99.,
+            panel_blur: 20.,
+            ..Preferences::default()
+        };
+        assert_eq!(p.background_blur().glass, 20.);
+        p.panel_opacity = 100.;
+        assert_eq!(p.background_blur().glass, 0.);
+        p.panel_opacity = 50.;
+        p.see_through = false;
+        assert_eq!((p.background_blur().glass, p.panel_tint()), (0., 1.));
     }
     #[test]
     fn a_picked_map_survives_a_restart_and_shows_its_own_media() {

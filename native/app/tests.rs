@@ -797,6 +797,14 @@ fn settings_only_offer_what_has_an_effect() {
     p.press(("choice", 4usize));
     p.read(|s| assert_eq!(s.prefs.blur_style, super::artwork::BlurStyle::Directional));
     assert!(shown("slider-Blur amount-0") && find(("Blur direction", 0usize)).is_some());
+    let sliders = || ["slider-Panel opacity-0", "slider-Panel blur-0"].map(shown);
+    assert_eq!(sliders(), [true, true]);
+    p.update(|s, _, _| s.prefs.panel_opacity = 100.);
+    p.draw();
+    assert_eq!(sliders(), [true, false]);
+    p.press("Background behind panels");
+    p.read(|s| assert!(!s.prefs.see_through));
+    assert_eq!(sliders(), [false, false]);
 
     p.press(("Settings", 1usize));
     for group in ["Position", "Audio", "Color", "Performance"] {
@@ -1141,6 +1149,89 @@ fn control_feedback_and_panel_motion() {
     p.update(|s, _, _| s.prefs.settings_open = false);
     p.draw();
     assert_eq!(stage(&mut p), closed);
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn panels_show_the_background_and_menus_hide_the_songs() {
+    let mut p = Player::open(1440., 920.);
+    p.update(|s, _, cx| {
+        s.prefs.dynamic = false;
+        s.prefs.caption = false;
+        s.set(cx, |p| p.panel_blur = 0.);
+    });
+    let show = |p: &mut Player, opacity: f32| {
+        p.update(|s, _, _| s.prefs.panel_opacity = opacity);
+        p.draw();
+        p.pixels()
+    };
+    let far = |a: &image::RgbaImage, b: &image::RgbaImage, (x, y): (u32, u32)| {
+        let (a, b) = (a.get_pixel(x, y), b.get_pixel(x, y));
+        (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap()
+    };
+    // Empty spots on the song list and on the transport.
+    let spots = [(1200, 560), (480, 900)];
+
+    p.update(|s, _, _| {
+        s.prefs.sidebar_hidden = true;
+        s.hidden = true;
+    });
+    p.draw();
+    let bare = p.pixels();
+    p.update(|s, _, _| {
+        s.prefs.sidebar_hidden = false;
+        s.hidden = false;
+    });
+    let (clear, half, full) = (show(&mut p, 0.), show(&mut p, 50.), show(&mut p, 100.));
+    p.update(|s, _, _| s.prefs.see_through = false);
+    p.draw();
+    let solid = p.pixels();
+    for spot in spots {
+        // The picture continues where it is without the panels.
+        assert!(far(&clear, &bare, spot) <= 3, "{spot:?}");
+        assert!(far(&half, &bare, spot) > 10 && far(&half, &solid, spot) > 10);
+        assert_eq!(far(&full, &solid, spot), 0, "{spot:?}");
+    }
+    // Only a background that fills the window needs a video of that size.
+    let width = |p: &mut Player| p.read(|s| s.view.unwrap().video.width);
+    assert_eq!(width(&mut p), 1000);
+    p.update(|s, _, _| s.prefs.see_through = true);
+    let list = show(&mut p, 0.);
+    assert_eq!(width(&mut p), 1440);
+
+    p.press("sort");
+    let (menu, songs) = (placed("popup"), placed(("song", 3usize)));
+    let menu_shown = p.pixels();
+    // To the right of the labels, where the lengths of the songs are underneath.
+    let (left, right) = (menu.right() - px(50.), menu.right() - px(8.));
+    let worst = |shot: &image::RgbaImage| {
+        let columns = f32::from(left) as u32..f32::from(right) as u32;
+        let rows = f32::from(menu.top()) as u32 + 50..f32::from(songs.bottom()) as u32;
+        let spots = columns.flat_map(|x| rows.clone().map(move |y| (x, y)));
+        spots.map(|spot| far(shot, &bare, spot)).max().unwrap()
+    };
+    assert!(worst(&list) > 60, "the menu covers no songs");
+    assert!(worst(&menu_shown) <= 4, "songs shine through the menu");
+}
+
+#[test]
+#[ignore = "requires the synthetic library and a headless graphics adapter"]
+fn a_video_fades_in_every_time_it_appears() {
+    let mut p = Player::open(1440., 920.);
+    p.cx.update(|cx| cx.set_reduce_motion(false));
+    for _ in 0..2 {
+        p.update(|s, _, _| s.video = Some(super::artwork::backdrop()));
+        p.draw();
+        assert_eq!(p.read(|s| s.motion.video), 0.);
+        p.advance(80);
+        let during = p.read(|s| s.motion.video);
+        assert!(during > 0. && during < 1.);
+        p.advance(200);
+        assert_eq!(p.read(|s| s.motion.video), 1.);
+        p.update(|s, _, _| s.video = None);
+        p.draw();
+        assert_eq!(p.read(|s| s.motion.video), 0.);
+    }
 }
 
 #[test]

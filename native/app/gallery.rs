@@ -137,6 +137,9 @@ fn apply(cx: &mut HeadlessAppContext, win: Win, token: &str) {
                     }
                     "plain" => s.prefs.dynamic = false,
                     "dim" => s.prefs.dim = number(),
+                    "solid" => s.prefs.see_through = false,
+                    "opacity" => s.prefs.panel_opacity = number(),
+                    "glass" => s.set(cx, |p| p.panel_blur = number()),
                     "debug" => {
                         s.prefs.debug = true;
                         s.load_debug(cx);
